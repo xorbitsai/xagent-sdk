@@ -1,17 +1,21 @@
 """Tests for UserClient.agents (AgentsAPI)."""
 
 import json
+import traceback
 from typing import Any
 
 import httpx
 import pytest
 
 from xagent_sdk import (
+    AddedKeyResult,
     AgentCreateResult,
     AgentNotFound,
     AgentSkillsUpdate,
     AgentSummary,
     APIKeyNotFound,
+    InternalError,
+    InvalidAPIKey,
     InvalidInput,
     MalformedResponse,
     RevokeKeyResult,
@@ -19,6 +23,7 @@ from xagent_sdk import (
     RuntimeKeyInfo,
     TemplateNotFound,
     UserClient,
+    XAgentTransportError,
 )
 
 from ._fixtures import error_envelope, response
@@ -323,6 +328,205 @@ class TestRotateKey:
 
         with _make_user(h) as c, pytest.raises(AgentNotFound):
             c.agents.rotate_key(99999)
+
+
+class TestAddKey:
+    @staticmethod
+    def _capture(captured: list[httpx.Request], body: Any = None) -> Any:
+        def handler(req: httpx.Request) -> httpx.Response:
+            captured.append(req)
+            return httpx.Response(
+                200, json=response("runtime_key_add") if body is None else body
+            )
+
+        return handler
+
+    def test_url_method_and_parse(self) -> None:
+        captured: list[httpx.Request] = []
+        with _make_user(self._capture(captured)) as c:
+            result = c.agents.add_key(42, label="prod-2026-12")
+
+        assert captured[0].method == "POST"
+        assert captured[0].url.raw_path == b"/v1/agents/42/api-keys"
+        assert isinstance(result, AddedKeyResult)
+        assert result.key_id == 13
+        assert result.label == "prod-2026-12"
+        assert result.key_prefix == "addkey"
+        assert result.full_key.startswith("xag_addkey_")
+        assert result.created_at.year == 2026
+
+    def test_no_label_sends_an_empty_object(self) -> None:
+        captured: list[httpx.Request] = []
+        with _make_user(self._capture(captured)) as c:
+            c.agents.add_key(42)
+        assert captured[0].content == b"{}"
+        assert captured[0].headers["content-type"] == "application/json"
+
+    def test_a_label_is_sent_as_given_and_not_checked(self) -> None:
+        captured: list[httpx.Request] = []
+        with _make_user(self._capture(captured)) as c:
+            c.agents.add_key(42, label="  ")
+            c.agents.add_key(42, label="")
+        assert [json.loads(r.content) for r in captured] == [
+            {"label": "  "},
+            {"label": ""},
+        ]
+
+    def test_a_null_label_in_the_answer_is_none(self) -> None:
+        body = {**response("runtime_key_add"), "label": None}
+        with _make_user(self._capture([], body)) as c:
+            assert c.agents.add_key(42).label is None
+
+    @pytest.mark.parametrize("agent_id", ["42", "..", None, 1.5])
+    def test_a_non_integer_agent_id_raises_before_any_request(
+        self, agent_id: Any
+    ) -> None:
+        captured: list[httpx.Request] = []
+        with _make_user(self._capture(captured)) as c, pytest.raises(TypeError):
+            c.agents.add_key(agent_id)
+        assert captured == []
+
+    def test_label_is_keyword_only(self) -> None:
+        captured: list[httpx.Request] = []
+        with _make_user(self._capture(captured)) as c, pytest.raises(TypeError):
+            c.agents.add_key(42, "x")  # type: ignore[misc]
+        assert captured == []
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {**response("runtime_key_add"), "full_key": ""},
+            {k: v for k, v in response("runtime_key_add").items() if k != "full_key"},
+            {**response("runtime_key_add"), "full_key": None},
+            [response("runtime_key_add")],
+            "not an object",
+            {k: v for k, v in response("runtime_key_add").items() if k != "id"},
+        ],
+        ids=[
+            "empty-full-key",
+            "no-full-key",
+            "null-full-key",
+            "array",
+            "string",
+            "no-id",
+        ],
+    )
+    def test_a_body_without_a_usable_key_is_malformed(self, body: Any) -> None:
+        with (
+            _make_user(self._capture([], body)) as c,
+            pytest.raises(MalformedResponse) as exc,
+        ):
+            c.agents.add_key(42)
+        assert "may already have been created" in exc.value.message
+
+    @staticmethod
+    def _assert_no_secret_in_chain(exc: Any, secret: str) -> None:
+        # Any 8-character piece of the secret part counts as a leak, and the
+        # whole chain of causes and contexts is searched.
+        text = "".join(traceback.format_exception(exc))
+        text += str(exc) + repr(exc.__cause__) + repr(exc.__context__)
+        body = secret[len("xag_addkey_") :]
+        for piece in (body[:8], body[-8:], body[8:16]):
+            assert piece not in text
+        assert secret not in text
+
+    def test_a_missing_created_at_does_not_leak_the_secret(self) -> None:
+        secret = response("runtime_key_add")["full_key"]
+        body = {
+            k: v for k, v in response("runtime_key_add").items() if k != "created_at"
+        }
+        with (
+            _make_user(self._capture([], body)) as c,
+            pytest.raises(MalformedResponse) as exc,
+        ):
+            c.agents.add_key(42)
+        assert "created_at" in exc.value.message
+        self._assert_no_secret_in_chain(exc.value, secret)
+        assert exc.value.__cause__ is None
+        assert exc.value.__context__ is None
+
+    def test_a_wrongly_typed_full_key_does_not_leak_the_secret(self) -> None:
+        secret = response("runtime_key_add")["full_key"]
+        body = {**response("runtime_key_add"), "full_key": [secret]}
+        with (
+            _make_user(self._capture([], body)) as c,
+            pytest.raises(MalformedResponse) as exc,
+        ):
+            c.agents.add_key(42)
+        self._assert_no_secret_in_chain(exc.value, secret)
+        assert exc.value.__cause__ is None
+        assert exc.value.__context__ is None
+
+    @pytest.mark.parametrize(
+        ("status", "body", "expected"),
+        [
+            (401, error_envelope("invalid_api_key"), InvalidAPIKey),
+            (404, error_envelope("agent_not_found"), AgentNotFound),
+            (422, error_envelope("validation_422"), InvalidInput),
+            (
+                409,
+                {
+                    "error": {
+                        "code": "internal_error",
+                        "message": "Runtime key creation conflict.",
+                    }
+                },
+                InternalError,
+            ),
+            (500, error_envelope("internal_error"), InternalError),
+        ],
+        ids=["401", "404", "422", "409", "500"],
+    )
+    def test_error_statuses_map_to_their_exceptions(
+        self, status: int, body: dict[str, Any], expected: type[Exception]
+    ) -> None:
+        captured: list[httpx.Request] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            captured.append(req)
+            return httpx.Response(status, json=body)
+
+        with _make_user(handler) as c, pytest.raises(expected) as exc:
+            c.agents.add_key(42, label="x")
+        assert len(captured) == 1
+        assert captured[0].method == "POST"
+        assert captured[0].url.path == "/v1/agents/42/api-keys"
+        assert json.loads(captured[0].content) == {"label": "x"}
+        assert type(exc.value) is expected
+        assert exc.value.http_status == status  # type: ignore[attr-defined]
+
+    @pytest.mark.parametrize(
+        ("status", "body"),
+        [
+            (404, {"detail": "Not Found"}),
+            (405, {"detail": "Method Not Allowed"}),
+        ],
+    )
+    def test_a_server_without_the_route_is_internal_error(
+        self, status: int, body: dict[str, Any]
+    ) -> None:
+        with (
+            _make_user(lambda req: httpx.Response(status, json=body)) as c,
+            pytest.raises(InternalError) as exc,
+        ):
+            c.agents.add_key(42)
+        assert not isinstance(exc.value, AgentNotFound)
+        assert exc.value.http_status == status
+
+    def test_a_connection_failure_is_a_transport_error(self) -> None:
+        def handler(req: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("boom", request=req)
+
+        with _make_user(handler) as c, pytest.raises(XAgentTransportError):
+            c.agents.add_key(42)
+
+    def test_docstrings_point_at_each_other(self) -> None:
+        from xagent_sdk._agents import AgentsAPI
+
+        assert "add_key()" in (AgentsAPI.rotate_key.__doc__ or "")
+        add_doc = " ".join((AgentsAPI.add_key.__doc__ or "").split())
+        assert "Not safe to resend" in add_doc
+        assert "XAgentTransportError" in add_doc
 
 
 class TestRuntimeKeys:

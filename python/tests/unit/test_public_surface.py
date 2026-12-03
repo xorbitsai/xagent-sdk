@@ -23,6 +23,7 @@ EXPECTED_SURFACE: set[str] = {
     "TemplateDetail",
     "AgentSummary",
     "AgentCreateResult",
+    "AddedKeyResult",
     "RotateKeyResult",
     "RuntimeKeyInfo",
     "RevokeKeyResult",

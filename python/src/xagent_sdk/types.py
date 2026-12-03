@@ -146,7 +146,7 @@ class AgentCreateResult:
 class RotateKeyResult:
     """``POST /v1/agents/{agent_id}/api-key`` payload.
 
-    Rotation is destructive: the previous runtime key for this agent is
+    Rotation is destructive: every runtime key of this agent is
     revoked atomically with the new key insertion. The ``full_key`` is a
     one-time payload exposed only on this response; storing it is the
     caller's responsibility.
@@ -154,6 +154,24 @@ class RotateKeyResult:
 
     full_key: str
     key_prefix: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class AddedKeyResult:
+    """``POST /v1/agents/{agent_id}/api-keys`` payload.
+
+    A new runtime key for the agent; the agent's other keys are left as they
+    are. ``full_key`` is a **one-time** payload exposed only on this response;
+    storing it is the caller's responsibility. ``key_id`` can be passed to
+    ``agents.revoke_key()``, and ``key_prefix`` matches the entry
+    ``agents.list_keys()`` returns for this key.
+    """
+
+    key_id: int
+    label: str | None
+    key_prefix: str
+    full_key: str
     created_at: datetime
 
 
@@ -1084,6 +1102,7 @@ _TEMPLATE_DETAIL_ADAPTER = TypeAdapter(TemplateDetail)
 _AGENT_LIST_ADAPTER = TypeAdapter(list[AgentSummary])
 _AGENT_CREATE_ADAPTER = TypeAdapter(AgentCreateResult)
 _ROTATE_KEY_ADAPTER = TypeAdapter(RotateKeyResult)
+_ADDED_KEY_ADAPTER = TypeAdapter(AddedKeyResult)
 _RUNTIME_KEY_LIST_ADAPTER = TypeAdapter(list[RuntimeKeyInfo])
 _REVOKE_KEY_ADAPTER = TypeAdapter(RevokeKeyResult)
 _CREATE_ADAPTER = TypeAdapter(CreateTaskResult)
@@ -1168,6 +1187,8 @@ def _validate_write(adapter: TypeAdapter[T], data: Any, what: str) -> T:
     and ``mcp_servers.set_enabled()``, and ``agents.update()``, which
     declares the same values again; ``mcp_servers.create()`` is not (a
     repeat gets ``ConnectorNameConflict``).
+    ``agents.add_key()`` is not safe to resend: a second call adds another
+    key.
     ``agents.replace_skills()`` is not: resending can lose the unresolved
     names the first call reported, so call ``agents.get_skills()`` first.
     ``agents.replace_connectors()`` can be resent: resending declares the
@@ -1325,6 +1346,41 @@ def _key_id_dict(item: Any) -> Any:
     renamed = dict(item)
     renamed["key_id"] = renamed.pop("id")
     return renamed
+
+
+def _parse_add_key(data: Any) -> AddedKeyResult:
+    """Parse ``POST /v1/agents/{agent_id}/api-keys`` and fail closed.
+
+    The body carries the one-time ``full_key``, so no failure path may keep
+    it: pydantic's error text includes the offending input, which is why the
+    ``MalformedResponse`` is raised outside the ``except`` block and carries
+    no ``__cause__`` or ``__context__``. A missing or empty ``full_key`` is
+    refused too, because a result without a usable secret is not a success.
+    The key may already exist when this raises.
+    """
+    what = "runtime key addition"
+    hint = (
+        "the key may already have been created; list the agent's keys and "
+        "revoke the one with your label that you do not hold"
+    )
+    failure: MalformedResponse | None = None
+    try:
+        result = _validate_write(_ADDED_KEY_ADAPTER, _key_id_dict(data), what)
+    except MalformedResponse as exc:
+        failure = exc
+    if failure is not None:
+        raise MalformedResponse(
+            failure.code,
+            f"{failure.message}; {hint}",
+            http_status=failure.http_status,
+        )
+    if not result.full_key:
+        raise MalformedResponse(
+            "malformed_response",
+            f"{what} response carried no full_key; {hint}",
+            http_status=None,
+        )
+    return result
 
 
 def _parse_runtime_key_list(data: Any) -> list[RuntimeKeyInfo]:
