@@ -174,12 +174,14 @@ class AgentsAPI:
         ``""``. A value equal to the stored one changes nothing.
 
         ``execution_mode`` is how a task of this agent works: ``"flash"``
-        answers in one model call, ``"balanced"`` reasons and calls tools
-        step by step, ``"think"`` plans the steps first and then runs them,
-        and ``"auto"`` lets the model choose. The SDK sends the value as
-        given and does not check it; the server accepts exactly these four
-        lowercase values, and any other value, a different case included
-        (``"THINK"``), is refused with ``InvalidInput`` (HTTP 422).
+        is a short path for simple tasks that can still call tools,
+        ``"balanced"`` reasons and calls tools step by step, ``"think"``
+        plans the steps first and then runs them, and ``"auto"`` lets the
+        model choose between answering directly, working step by step and
+        planning first. The SDK sends the value as given and does not check
+        it; the server accepts exactly these four lowercase values, and any
+        other value, a different case included (``"THINK"``), is refused with
+        ``InvalidInput`` (HTTP 422).
         ``AgentDetail.execution_mode`` of ``get()`` can hold a value outside
         the four (an agent saved by another path); it cannot be passed back
         as is, so send one of the four to change it. A server that predates
