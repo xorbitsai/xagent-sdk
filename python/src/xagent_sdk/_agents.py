@@ -5,7 +5,8 @@ caller: list the user's agents, create new ones (structured or from a
 template), rotate the runtime API key on an existing agent, list or revoke
 an agent's runtime keys, read or replace an agent's skill list, read or
 replace an agent's connector selection, read or change an agent's
-configuration, and list the models its slots can take.
+configuration, and list the models its slots can take. Besides rotating the
+runtime key, you can add a runtime key without revoking the others.
 
 ``create()`` and ``create_from_template()`` default to
 ``generate_runtime_key=True`` to match the backend default; the returned
@@ -24,6 +25,7 @@ from xagent_sdk._base import _json_body
 from xagent_sdk._mcp_servers import _UNSET, _Unset
 from xagent_sdk.errors import MalformedResponse
 from xagent_sdk.types import (
+    AddedKeyResult,
     AgentConnectors,
     AgentCreateResult,
     AgentDetail,
@@ -33,6 +35,7 @@ from xagent_sdk.types import (
     RevokeKeyResult,
     RotateKeyResult,
     RuntimeKeyInfo,
+    _parse_add_key,
     _parse_agent_connectors_read,
     _parse_agent_connectors_write,
     _parse_agent_create,
@@ -82,7 +85,7 @@ def _require_runtime_key(
 
 def _agent_path(agent_id: int) -> str:
     """The URL path of one agent, for ``get()``, ``update()``,
-    ``list_assignable_models()`` and the connector methods.
+    ``list_assignable_models()``, ``add_key()`` and the connector methods.
 
     ``agent_id`` must be an integer: ``quote()`` leaves ``"."`` and ``".."``
     as they are and the HTTP client folds them away (``".."`` would reach
@@ -459,7 +462,7 @@ class AgentsAPI:
     def rotate_key(self, agent_id: int) -> RotateKeyResult:
         """``POST /v1/agents/{agent_id}/api-key`` -- rotate runtime key.
 
-        Destructive: the previous runtime key for ``agent_id`` is
+        Destructive: every runtime key of ``agent_id`` is
         revoked atomically with the new key insertion. The returned
         ``full_key`` is a **one-time** payload -- existing AgentClient
         instances using the old key will start receiving
@@ -477,9 +480,78 @@ class AgentsAPI:
             AgentNotFound: 404 ``agent_not_found`` -- agent does not
                 exist or is not owned by the calling user.
             InvalidAPIKey: 401 -- personal key invalid / revoked.
+
+        To add a key without revoking the others, use ``add_key()``.
         """
         resp = self._client._request("POST", f"/v1/agents/{agent_id}/api-key")
         return _parse_rotate_key(_json_body(resp, "runtime key rotation"))
+
+    def add_key(self, agent_id: int, *, label: str | None = None) -> AddedKeyResult:
+        """``POST /v1/agents/{agent_id}/api-keys`` -- add a runtime key.
+
+        The first step of replacing a key without downtime: the new key works
+        at once and every key the agent already has keeps working, so you can
+        move your services to the new key and then revoke the old one with
+        ``revoke_key()``. This is the opposite of ``rotate_key()``, which
+        revokes all the agent's keys.
+
+        The returned ``full_key`` is a **one-time** payload; store it
+        immediately. ``AddedKeyResult.key_id`` is what ``revoke_key()`` takes.
+
+        ``label`` is optional. The server accepts 1 to 100 characters with at
+        least one that is not whitespace and stores it as sent; ``None`` adds
+        the key without a label. The SDK does not check it. The server lets
+        more than one key have the same label, so identify a key by
+        ``key_id`` or ``key_prefix``. Give each call, retries included, a
+        label that no key of this agent has used; the cleanup below depends
+        on it.
+
+        Not safe to resend: a second call adds another key. If the call
+        raises ``XAgentTransportError``, ``MalformedResponse`` or
+        ``InternalError`` with HTTP 500, the key may already have been
+        created, and the server can still be saving it when your connection
+        ends. Wait a few seconds, call ``list_keys()``, and revoke any key
+        that has the label of the failed call and whose ``key_prefix`` is not
+        one you hold, then retry with a new label. After the retry succeeds,
+        list the keys again and revoke any key that has the label of a failed
+        call and is not one you hold. If the failed call had no label, or its
+        label may be in use elsewhere, do not revoke by label: revoke a key
+        only when you know that nobody holds its ``key_prefix``.
+
+        Args:
+            agent_id: An agent the key holder can manage. Pass an ``int``.
+            label: A name for the key, or ``None`` for none.
+
+        Raises:
+            TypeError: ``agent_id`` is not an integer; raised before any
+                request is sent.
+            InvalidAPIKey: the personal key is missing, invalid, expired or
+                revoked (HTTP 401).
+            AgentNotFound: the agent does not exist or the key holder cannot
+                manage it (HTTP 404).
+            InvalidInput: the server refused the request and added nothing:
+                ``label`` is empty, only whitespace, over 100 characters,
+                contains a NUL character or is not a string, or
+                ``agent_id`` is out of range (HTTP 422).
+            InternalError: a server error (HTTP 500), after which the key may
+                have been created; see above. HTTP 409 means the server could
+                not find a free key prefix after its retries, and no key was
+                created.
+                A server that predates this route answers 404 or 405 without
+                the V1 error envelope, which is neither ``AgentNotFound`` nor
+                another mapped error.
+            XAgentTransportError: the request did not complete. The key may
+                have been created; see above.
+            MalformedResponse: the status is not 200, the body is not JSON,
+                or it is not a key with a non-empty ``full_key``. The key may
+                have been created; see above.
+        """
+        resp = self._client._request(
+            "POST",
+            _agent_path(agent_id) + "/api-keys",
+            json={} if label is None else {"label": label},
+        )
+        return _parse_add_key(_json_body(resp, "runtime key addition"))
 
     def list_keys(self, agent_id: int, *, include_revoked: bool = False) -> _KeyList:
         """``GET /v1/agents/{agent_id}/api-keys`` -- list an agent's runtime keys.

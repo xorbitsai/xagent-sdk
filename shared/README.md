@@ -29,6 +29,7 @@ row below.
 | `agents_list.json` | `GET /v1/agents` | Bare JSON array; each entry keys its id under `id` (SDKs surface it as `agent_id`); covers `active`, `draft`, `paused` status values |
 | `agents_create.json` | `POST /v1/agents` or `POST /v1/agents/from-template` | Nested `{agent: {id, name, ...}, api_key: {full_key, key_prefix, created_at}}`; the `api_key` block is present only when `generate_runtime_key=True` |
 | `rotate_key.json` | `POST /v1/agents/{id}/api-key` | Rotation result with one-time `full_key` and public-safe `key_prefix` |
+| `runtime_key_add.json` | `POST /v1/agents/{id}/api-keys` (200) | `{id, label, key_prefix, full_key, created_at}` for a key added next to the agent's other keys; `full_key` appears only in this response and `label` is `null` when none was given |
 | `runtime_keys_list.json` | `GET /v1/agents/{id}/api-keys` (200) | Bare array of an agent's runtime keys, newest first, without secrets; `status` is `active`, `paused` or `revoked` |
 | `runtime_key_revoke.json` | `DELETE /v1/agents/{id}/api-keys/{key_id}` (200) | `{id, key_prefix, revoked, revoked_at}`; `revoked` is `false` when the key had already been revoked |
 | `agent_skills.json` | `GET /v1/agents/{id}/skills` (200) | `{agent_id, skills}`: the agent's skill names, in order |

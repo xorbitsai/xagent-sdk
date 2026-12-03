@@ -355,12 +355,15 @@ class TestErrorMapping:
         assert exc.value.http_status == status
 
 
+# Agent methods whose routes are tested in ``test_agents_management.py``
+# instead of the route tables.
 _LEGACY_AGENT_METHODS = frozenset(
     {
         "list",
         "create",
         "create_from_template",
         "rotate_key",
+        "add_key",
         "list_keys",
         "revoke_key",
     }

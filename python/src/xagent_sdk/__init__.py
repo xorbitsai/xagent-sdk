@@ -40,6 +40,7 @@ from xagent_sdk.errors import (
     XAgentTransportError,
 )
 from xagent_sdk.types import (
+    AddedKeyResult,
     AgentConnectors,
     AgentCreateResult,
     AgentDetail,
@@ -79,6 +80,7 @@ from xagent_sdk.user_client import UserClient
 
 __all__ = [
     "APIKeyNotFound",
+    "AddedKeyResult",
     "AgentClient",
     "AgentConnectors",
     "AgentCreateResult",

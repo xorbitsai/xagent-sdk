@@ -49,6 +49,7 @@ _CASES: list[tuple[str, str, Call, int]] = [
         200,
     ),
     ("agents.rotate_key", "user", lambda c: c.agents.rotate_key(1), 200),
+    ("agents.add_key", "user", lambda c: c.agents.add_key(1), 200),
     ("agents.list_keys", "user", lambda c: c.agents.list_keys(1), 200),
     ("agents.revoke_key", "user", lambda c: c.agents.revoke_key(1, 2), 200),
     ("templates.list", "user", lambda c: c.templates.list(), 200),

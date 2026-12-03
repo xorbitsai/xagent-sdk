@@ -124,10 +124,12 @@ Persist it to a secret manager before discarding the
 - **Agent**: a server-side template instance (system prompt + tools +
   model config). Created via ``UserClient.agents.create()`` or
   ``UserClient.agents.create_from_template()``.
-- **Agent runtime key**: ``xag_<prefix>_<secret>`` — 1:1 with an
-  agent, authorizes only ``/v1/chat/tasks*``. Returned once by
-  ``agents.create*`` (when ``generate_runtime_key=True``) or by
-  ``agents.rotate_key()``.
+- **Agent runtime key**: ``xag_<prefix>_<secret>`` — belongs to one
+  agent, which can hold several at once; authorizes only
+  ``/v1/chat/tasks*``. Returned once by ``agents.create*`` (when
+  ``generate_runtime_key=True``), by ``agents.rotate_key()`` (which revokes
+  the agent's other keys) or by ``agents.add_key()`` (which leaves them
+  working).
 - **Template**: a server-managed preset (Content Generator, Analyzer,
   Q&A, Assistant, ...). Returned by ``UserClient.templates.list()``;
   the per-template detail (``TemplateDetail.agent_config``) is the
@@ -198,11 +200,57 @@ caches the secret — only the backend has the hash).
 with UserClient() as user:
     rotated = user.agents.rotate_key(agent_id=42)
     print("save:", rotated.full_key)
-    # Old runtime key is now revoked; any AgentClient still using it
+    # Every previous runtime key is now revoked; any AgentClient still using one
     # will start raising InvalidAPIKey on its next request.
 ```
 
-### 5. Multi-turn task
+### 5. Replace a runtime key without downtime
+
+`rotate_key()` revokes every key of the agent at once. To move your services
+to a new key while the old one keeps working, add the new key, deploy it, then
+revoke only the old one:
+
+```python
+from xagent_sdk import UserClient
+
+with UserClient() as user:
+    agent_id = 42
+    old_prefix = "Ab12Cd"  # the key_prefix of the runtime key in use today
+
+    # 1. Add a new key. Every existing key keeps working.
+    new = user.agents.add_key(agent_id, label="prod-2026-12-03-a1b2")
+    save_to_secret_manager(new.full_key)  # full_key is shown only once
+
+    # 2. Deploy new.full_key to every service that calls this agent.
+
+    # 3. Confirm the switch: the new key is used, the old one is not.
+    for k in user.agents.list_keys(agent_id):
+        print(k.key_id, k.label, k.key_prefix, k.last_used_at)
+
+    # 4. Revoke only the old key.
+    old = next(k for k in user.agents.list_keys(agent_id) if k.key_prefix == old_prefix)
+    user.agents.revoke_key(agent_id, old.key_id)
+```
+
+Things to know:
+
+- Do not call `rotate_key()` in this flow. It revokes all of the agent's
+  keys, including the one you just added.
+- Give each `add_key()` call, retries included, a label that no key of this
+  agent has used, by you or anyone else (for example one that ends in a random
+  suffix). If the call times out or raises `InternalError` (HTTP 500),
+  `XAgentTransportError` or `MalformedResponse`, the key may still have been
+  created, and the server can still be saving it after your connection ends.
+  Wait a few seconds, list the keys and revoke any key that has the label of
+  the failed call and whose `key_prefix` is not one you hold. Then retry with a
+  new label, and after the retry succeeds check once more and revoke any key
+  that has the label of a failed call and whose `key_prefix` is not one you
+  hold.
+- The server does not require labels to be unique. If the failed call had no
+  label, or its label may be in use elsewhere, do not revoke by label: revoke a
+  key only when you know that nobody holds its `key_prefix`.
+
+### 6. Multi-turn task
 
 ```python
 from xagent_sdk import AgentClient
@@ -256,9 +304,9 @@ for attempt in range(3):
 
 `append()` raises `InteractionResponseRequired` if the task is
 `WAITING_FOR_USER` -- answer its pending question with `reply()`
-instead (see [Example 6](#6-answer-a-pending-question) below).
+instead (see [Example 7](#7-answer-a-pending-question) below).
 
-### 6. Answer a pending question
+### 7. Answer a pending question
 
 An agent can pause a task mid-run to ask the caller something. `wait()`
 and `run()` return with `status=WAITING_FOR_USER` when that happens;
@@ -325,7 +373,7 @@ follow-up question that happens to repeat the same text, and
 `pending_interaction` can itself be `None` -- so "compare the question"
 is a partial mitigation, not a guarantee.
 
-### 7. Error handling
+### 8. Error handling
 
 All SDK exceptions inherit from `XAgentError` and carry `code`,
 `message`, `http_status`, `details`, and `retry_after`. Server-mapped codes:
@@ -402,7 +450,7 @@ SDK-coined codes:
 | Exception | Cause |
 |---|---|
 | `XAgentTransportError` | network / DNS / TLS error below the HTTP layer, or an `events()` stream whose last frame was not a closing frame |
-| `MalformedResponse` | HTTP succeeded but the body did not match the shape the SDK needs; `events()` also raises it when the stream endpoint answers 200 with a content type other than `text/event-stream` or a declared charset other than UTF-8, or with a status that is neither an error nor 200 (a redirect or a 204) -- the latter carrying that status on `http_status`; `create()`/`append()`/`reply()` raise it when the 202 body does not validate, after the server accepted the write, so do not resend it blindly: a retried `create()` starts a second task, and a retried `append()`/`reply()` can send the message twice; every method that decodes JSON -- `me()`, `agents.*`, `templates.*`, `tasks.create()`/`append()`/`reply()`/`get()`/`steps()` and the `WorkspaceClient` methods -- raises it when the status is not the endpoint's success status (200, or 202 for `create()`/`append()`/`reply()`), for example a redirect or a 204, carrying that status on `http_status`, and when that body is not JSON; the `skills.*` methods raise it when the status is not 200 (a redirect or a 204 -- carrying that status on `http_status`), when a 200 body is not JSON, or when its shape is wrong -- `skills.list()` never turns a wrong body into an empty list -- and `skills.create()`/`skills.upload()`/`skills.update()` can be retried safely after it; `agents.get_skills()` and `agents.replace_skills()` raise it in the same three cases -- `get_skills()` never turns a wrong body into an empty list -- and after it on `replace_skills()` call `get_skills()` to check what the server stored; `agents.get_connectors()` and `agents.replace_connectors()` raise it in the same three cases -- `get_connectors()` never turns a wrong body into an empty selection -- and after it on `replace_connectors()` the replacement may already have been applied, and calling it again declares the same selection once more (nothing is written if nobody changed the agent in the meantime; a change someone else made in the meantime is overwritten); `agents.get()` and `models.list()` raise it in the same three cases -- `agents.get()` never turns a wrong body into an empty agent, and `models.list()` never turns one into an empty list; `agents.list_assignable_models()` raises it in the same three cases and for an entry whose `owner_can_use` is missing or cannot be read as a bool, never turning a wrong body into an empty list, and `agents.update()` raises it in those cases too, after the server may already have applied the change (repeating the call is safe, or call `agents.get()` to see what is stored); `mcp_servers.list()`, `mcp_servers.get()` and `mcp_servers.list_tools()` raise it in the same three cases -- `mcp_servers.list()` never turns a wrong body into an empty list -- and `mcp_servers.create()`, `update()`, `delete()` and `set_enabled()` raise it in those cases too, after the server may already have applied the write: `update()` and `set_enabled()` can be repeated safely, a repeated `delete()` raises `ConnectorNotFound` (or `ConnectorForbidden` while your team still shares the connector), and a repeated `create()` raises `ConnectorNameConflict`; `TaskInfo.parsed()` raises it when the structured result fields break the server's contract (a `ready` status without an object, or another status without a reason) |
+| `MalformedResponse` | HTTP succeeded but the body did not match the shape the SDK needs; `events()` also raises it when the stream endpoint answers 200 with a content type other than `text/event-stream` or a declared charset other than UTF-8, or with a status that is neither an error nor 200 (a redirect or a 204) -- the latter carrying that status on `http_status`; `create()`/`append()`/`reply()` raise it when the 202 body does not validate, after the server accepted the write, so do not resend it blindly: a retried `create()` starts a second task, and a retried `append()`/`reply()` can send the message twice; every method that decodes JSON -- `me()`, `agents.*`, `templates.*`, `tasks.create()`/`append()`/`reply()`/`get()`/`steps()` and the `WorkspaceClient` methods -- raises it when the status is not the endpoint's success status (200, or 202 for `create()`/`append()`/`reply()`), for example a redirect or a 204, carrying that status on `http_status`, and when that body is not JSON; the `skills.*` methods raise it when the status is not 200 (a redirect or a 204 -- carrying that status on `http_status`), when a 200 body is not JSON, or when its shape is wrong -- `skills.list()` never turns a wrong body into an empty list -- and `skills.create()`/`skills.upload()`/`skills.update()` can be retried safely after it; `agents.get_skills()` and `agents.replace_skills()` raise it in the same three cases -- `get_skills()` never turns a wrong body into an empty list -- and after it on `replace_skills()` call `get_skills()` to check what the server stored; `agents.get_connectors()` and `agents.replace_connectors()` raise it in the same three cases -- `get_connectors()` never turns a wrong body into an empty selection -- and after it on `replace_connectors()` the replacement may already have been applied, and calling it again declares the same selection once more (nothing is written if nobody changed the agent in the meantime; a change someone else made in the meantime is overwritten); `agents.get()` and `models.list()` raise it in the same three cases -- `agents.get()` never turns a wrong body into an empty agent, and `models.list()` never turns one into an empty list; `agents.list_assignable_models()` raises it in the same three cases and for an entry whose `owner_can_use` is missing or cannot be read as a bool, never turning a wrong body into an empty list, and `agents.update()` raises it in those cases too, after the server may already have applied the change (repeating the call is safe, or call `agents.get()` to see what is stored); `agents.add_key()` raises it when the body is not a key with a non-empty `full_key`, after the server may already have created the key, so do not resend it blindly: list the keys with `agents.list_keys()` first; `mcp_servers.list()`, `mcp_servers.get()` and `mcp_servers.list_tools()` raise it in the same three cases -- `mcp_servers.list()` never turns a wrong body into an empty list -- and `mcp_servers.create()`, `update()`, `delete()` and `set_enabled()` raise it in those cases too, after the server may already have applied the write: `update()` and `set_enabled()` can be repeated safely, a repeated `delete()` raises `ConnectorNotFound` (or `ConnectorForbidden` while your team still shares the connector), and a repeated `create()` raises `ConnectorNameConflict`; `TaskInfo.parsed()` raises it when the structured result fields break the server's contract (a `ready` status without an object, or another status without a reason) |
 | `RunMismatch` | `wait()` / `run()` with an expected run: the snapshot about to be returned shows another run or no run (code `run_mismatch`); `TaskInfo.parsed(expected_run_id=...)` and `RunResult.parsed()` for the same reason; a subclass of `StructuredOutputError` |
 | `UnsupportedFeature` | `create()` / `append()` / `run()` with a `response_format`: `GET /v1/features` answered 404 or does not list `structured_output` (raised before the write, `task_id=None`), or the write's response did not echo the format back (`task_id` is the accepted task) |
 | `UnsupportedSchema` | a `response_format` refused before any request: it breaks a server rule checked locally (`rule`, `path` and `message` as the server reports them); a Pydantic model that cannot be converted raises its subclass `UnsupportedModel` |
@@ -414,7 +462,7 @@ The SDK does **not** retry automatically. Wrap calls with your own
 policy (e.g., [tenacity](https://tenacity.readthedocs.io/)) if you
 want retry on transport errors or `TaskBusy`.
 
-### 8. Stream task events
+### 9. Stream task events
 
 `events()` delivers each frame as it arrives instead of waiting for the
 task to finish. `closed_by` tells you which frame ended the stream:
@@ -434,7 +482,7 @@ This is the minimal shape only -- reconnecting after a dropped
 connection and reconciling against `steps()` is its own recipe, covered
 in a later change.
 
-### 9. Run any agent you can see with a personal key
+### 10. Run any agent you can see with a personal key
 
 ```python
 from xagent_sdk import UserClient
@@ -447,7 +495,7 @@ with UserClient() as user:                    # reads XAGENT_PERSONAL_KEY / XAGE
     print(result.output)
 ```
 
-### 10. Manage your skills
+### 11. Manage your skills
 
 A skill is a SKILL.md document that tells an agent how to do one kind of
 work. `user.skills` manages your own personal skills; the server checks
@@ -530,7 +578,7 @@ page instead, it is `InternalError` with `http_status=413`. The SKILL.md text,
 in a `.md` upload or inside a `.zip`, has a further limit of 200000 characters;
 over it raises `InvalidInput` with `http_status=400`.
 
-### 11. Choose which skills an agent uses
+### 12. Choose which skills an agent uses
 
 An agent stores a list of skill names. `replace_skills()` replaces the whole
 list, so read it first and send it back with your change:
@@ -554,7 +602,7 @@ wins. A name in `unresolved_for_caller` is stored anyway, because a task loads
 the skills of the user who runs it. New tasks use the new list at once; an
 existing task can keep using the previous list for a while.
 
-### 12. Structured output
+### 13. Structured output
 
 Ask for the answer as JSON that follows a schema, and read it back as a
 Pydantic model:
@@ -774,7 +822,7 @@ what the task shows. Besides another caller's turn, it is raised when:
   `incomplete` with `not_produced` until a turn with the format finishes;
 - the server is older than v0.8.5 and your appended turn is still queued:
   `get()` shows the previous turn until it starts (see
-  [Example 5](#5-multi-turn-task)), so
+  [Example 6](#6-multi-turn-task)), so
   `wait(expected_run_id=turn.run_id)` raises at once. With such a server,
   wait until `completed_at` changes before calling it.
 
@@ -789,7 +837,7 @@ Known limitations:
 - A `reply()` keeps its run, so `wait(expected_run_id=...)` with the run it
   returns cannot tell the question you answered from a new question that
   run asks next; compare `pending_interaction.question`
-  (see [Example 6](#6-answer-a-pending-question)).
+  (see [Example 7](#7-answer-a-pending-question)).
 - Constraint keywords are hints to the model, not checks: only
   `parsed(Model)` enforces them.
 - The result never holds a blank string (`""`, `" "`): a blank answer reads as
@@ -807,7 +855,7 @@ Known limitations:
   ignored silently. This SDK detects that through `GET /v1/features` and the
   echoed fields, as described above.
 
-### 13. Manage your MCP connectors
+### 14. Manage your MCP connectors
 
 An MCP connector gives agents the tools of an external MCP server. With a
 personal key you can read the connectors you can see (your own, switched on
@@ -914,7 +962,7 @@ connectors; a third one, or one that finds no free slot in time, gets
 `ConnectorToolsUnavailable`. Refer to a tool by `mcp_name`; `name` is the web
 app's display name and can change.
 
-### 14. Choose which connectors an agent uses
+### 15. Choose which connectors an agent uses
 
 An agent stores the names of the connectors it uses, and whether it also
 selects every MCP connector. `replace_connectors()` replaces the whole
@@ -957,7 +1005,7 @@ conflict detection: of two concurrent replacements the later one wins. New
 tasks use the new selection at once; an existing task can keep using the
 previous one for a while.
 
-### 15. Read an agent's configuration and list your models
+### 16. Read an agent's configuration and list your models
 
 `agents.get()` returns one agent's full configuration, and `models.list()`
 returns the models you can use. The `id` of a model is what an agent's model
@@ -1007,7 +1055,7 @@ use `model_id` to find the same model in another one.
 An empty list means you have no models. A body that is not an array of models
 raises `MalformedResponse` and is never read as an empty list.
 
-### 16. Change an agent's name, instructions, execution mode or models
+### 17. Change an agent's name, instructions, execution mode or models
 
 `agents.update()` changes only the fields you pass. Read the agent, change one
 model slot, then read the result to confirm. `agents.list_assignable_models()`
@@ -1116,7 +1164,8 @@ can reach.
 | `user.agents.list()` | `list[AgentSummary]` | GET `/v1/agents` |
 | `user.agents.create(*, name, instructions, generate_runtime_key=True, metadata=None)` | `AgentCreateResult` | POST `/v1/agents`; `runtime_full_key` is one-time |
 | `user.agents.create_from_template(template_id, *, overrides=None, generate_runtime_key=True)` | `AgentCreateResult` | POST `/v1/agents/from-template`; 404 → `TemplateNotFound` |
-| `user.agents.rotate_key(agent_id)` | `RotateKeyResult` | POST `/v1/agents/{agent_id}/api-key`; revokes the previous runtime key atomically |
+| `user.agents.rotate_key(agent_id)` | `RotateKeyResult` | POST `/v1/agents/{agent_id}/api-key`; revokes all of the agent's runtime keys, including any added with `add_key()`, and issues one new key |
+| `user.agents.add_key(agent_id, *, label=None)` | `AddedKeyResult` | POST `/v1/agents/{agent_id}/api-keys`; adds a runtime key and leaves the agent's other keys working, the opposite of `rotate_key()`; `full_key` is one-time; `key_id` is what `revoke_key()` takes; `label` is optional, the server takes 1 to 100 characters with at least one that is not whitespace (the SDK does not check it) and does not require it to be unique, so give every call, retries included, a label no key of the agent has used; `agent_id` must be an `int`, else `TypeError` before any request; not safe to resend, a second call adds another key; after a timeout, an HTTP 500 `InternalError`, `XAgentTransportError` or `MalformedResponse` the key may exist, so wait a few seconds, list the keys and revoke the one with the failed call's label that you do not hold, retry with another label, and after the retry succeeds list again and revoke any key with a failed call's label that you do not hold; if the failed call had no label, or its label may be in use elsewhere, do not revoke by label (an HTTP 409 means no key was created); 401 → `InvalidAPIKey`; 404 → `AgentNotFound`; a bad `label` or an out-of-range id → `InvalidInput` (422); a server error or a prefix conflict (409) → `InternalError`; a server without this route answers 404 or 405 without the V1 envelope → `InternalError` |
 | `user.agents.get_skills(agent_id)` | `list[str]` | GET `/v1/agents/{agent_id}/skills`; 404 → `AgentNotFound`; a body that is not the expected object raises `MalformedResponse` (never `[]`) |
 | `user.agents.list_keys(agent_id, *, include_revoked=False)` | `list[RuntimeKeyInfo]` | GET `/v1/agents/{agent_id}/api-keys`; newest first, never includes a secret; revoked keys only with `include_revoked=True`, paused keys always; 404 → `AgentNotFound`; a body that is not the expected array → `MalformedResponse`, never an empty list; a server without this route answers 404 → `InternalError` |
 | `user.agents.revoke_key(agent_id, key_id)` | `RevokeKeyResult` | DELETE `/v1/agents/{agent_id}/api-keys/{key_id}`; revokes that one key and leaves the agent's other keys working; no call reverses it; calling again is safe and returns `revoked=False`; a key that a still-settling rotation had already revoked is such a no-op and can be restored if that rotation's new key cannot be delivered, so list the keys again once the rotation settles and revoke the key if it is active; unknown agent → `AgentNotFound`, a key id the agent does not have → `APIKeyNotFound`; a server without this route answers 404 or 405 → `InternalError` |
@@ -1151,7 +1200,7 @@ only.
 | Method | Returns | Notes |
 |---|---|---|
 | `AgentClient(api_key, base_url, ...)` | `AgentClient` | env-var fallback: `XAGENT_API_KEY` / `XAGENT_BASE_URL` |
-| `agent.tasks.create(*, agent_id, message, metadata=None, dispatch_class=None, priority=None, prompt_context=None, response_format=None, accept_partial=None)` | `CreateTaskResult` | POST `/v1/chat/tasks`; returns immediately, `status='pending'` when the server queues the task for its dispatcher or `'running'` when it runs the task in-process; `dispatch_class` (`'interactive'`/`'batch'`) and `priority` (-10..10) apply to the new task only, the server validates them (422 → `InvalidInput`) and an older server ignores them; the result's `dispatch_class` shows the class the server gave the start command (`None` if not dispatched through a queue or on an older server); `run_id` names the run it started; `response_format` (a `dict` or a Pydantic model) asks for a structured result, see [Example 12](#12-structured-output) (`UnsupportedSchema` / `UnsupportedFeature`); `accept_partial=True` also keeps the values extracted from an incomplete result (see [Partial results](#partial-results)) |
+| `agent.tasks.create(*, agent_id, message, metadata=None, dispatch_class=None, priority=None, prompt_context=None, response_format=None, accept_partial=None)` | `CreateTaskResult` | POST `/v1/chat/tasks`; returns immediately, `status='pending'` when the server queues the task for its dispatcher or `'running'` when it runs the task in-process; `dispatch_class` (`'interactive'`/`'batch'`) and `priority` (-10..10) apply to the new task only, the server validates them (422 → `InvalidInput`) and an older server ignores them; the result's `dispatch_class` shows the class the server gave the start command (`None` if not dispatched through a queue or on an older server); `run_id` names the run it started; `response_format` (a `dict` or a Pydantic model) asks for a structured result, see [Example 13](#13-structured-output) (`UnsupportedSchema` / `UnsupportedFeature`); `accept_partial=True` also keeps the values extracted from an incomplete result (see [Partial results](#partial-results)) |
 | `agent.tasks.append(task_id, *, agent_id, message, metadata=None, prompt_context=None, response_format=None, accept_partial=None)` | `AppendResult` | POST `/v1/chat/tasks/{id}/messages`; `status='pending'` (queued) or `'running'` (in-process); raises `TaskBusy` if the prior turn is still queued or running, `InteractionResponseRequired` if `WAITING_FOR_USER`; `run_id` names the new run; `response_format` replaces the task's format as a whole, including `accept_partial` (`{"type": "text"}` removes it, `None` keeps it) |
 | `agent.tasks.reply(task_id, *, agent_id, message)` | `AppendResult` | POST `/v1/chat/tasks/{id}/reply`; answers a `WAITING_FOR_USER` task's pending question and resumes its server-side run (the result's `run_id` is that run, not a new one); not idempotent |
 | `agent.tasks.cancel(task_id)` | `CancelResult` | POST `/v1/chat/tasks/{id}/cancel`; stops a task that is running, queued, waiting for an answer or paused; `cancelled=True` once it is cancelled (also when it already was), `False` when the cancel is recorded but not applied yet -- call again, it reaches the same cancel as long as no turn is appended to the task in between; raises `TaskNotCancellable` if the task already ended without being cancelled or another turn replaced the one the cancel was aimed at (do not retry), `TaskBusy` if it cannot be cancelled in its current state yet or changed state meanwhile (retry); `cancelled_run_id` names the run that was cancelled; see [Cancelling a task](#cancelling-a-task) |
@@ -1243,12 +1292,12 @@ The minted runtime key is an ordinary agent key — drive it with
   if result.status is TaskStatus.WAITING_FOR_USER:
       task_id = result.info.task_id
       pending = result.info.pending_interaction
-      if pending is not None:  # can be None: see Example 6
+      if pending is not None:  # can be None: see Example 7
           print(pending.question)
       agent.tasks.reply(task_id, agent_id=agent_id, message="To Tokyo, next Friday")
       info = agent.tasks.wait(task_id)
   ```
-  See [Example 6](#6-answer-a-pending-question) above for the retry
+  See [Example 7](#7-answer-a-pending-question) above for the retry
   caveat (`reply()` is not idempotent).
 - `COMPLETED`, `FAILED` — terminal; `wait()` returns
 

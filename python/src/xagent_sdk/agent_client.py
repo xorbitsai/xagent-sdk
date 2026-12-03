@@ -9,10 +9,11 @@ class AgentClient(_BaseClient):
 
     Authenticates with an **agent runtime key** (``xag_<prefix>_<secret>``)
     issued by ``UserClient.agents.create()`` /
-    ``UserClient.agents.rotate_key()``. Each key is bound 1:1 to an agent
-    and only authorizes the ``/v1/chat/tasks/*`` surface; management
-    endpoints (``/v1/me``, ``/v1/templates*``, ``/v1/agents*``) require
-    a personal key handled by ``UserClient`` instead.
+    ``UserClient.agents.rotate_key()`` / ``UserClient.agents.add_key()``. Each
+    key belongs to one agent (an agent can hold several keys) and only
+    authorizes the ``/v1/chat/tasks/*`` surface; management endpoints
+    (``/v1/me``, ``/v1/templates*``, ``/v1/agents*``) require a personal
+    key handled by ``UserClient`` instead.
 
     Constructor argument resolution order for ``api_key`` and ``base_url``:
       1. Explicit keyword argument
