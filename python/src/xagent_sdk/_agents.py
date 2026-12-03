@@ -500,19 +500,23 @@ class AgentsAPI:
 
         ``label`` is optional. The server accepts 1 to 100 characters with at
         least one that is not whitespace and stores it as sent; ``None`` adds
-        the key without a label. The SDK does not check it. A label can be
-        used by more than one key, so identify a key by ``key_id`` or
-        ``key_prefix``, and use a label you have not used before if you may
-        need to find the key again.
+        the key without a label. The SDK does not check it. The server lets
+        more than one key have the same label, so identify a key by
+        ``key_id`` or ``key_prefix``. Give each call, retries included, a
+        label that no key of this agent has used; the cleanup below depends
+        on it.
 
         Not safe to resend: a second call adds another key. If the call
         raises ``XAgentTransportError``, ``MalformedResponse`` or
         ``InternalError`` with HTTP 500, the key may already have been
         created, and the server can still be saving it when your connection
-        ends. Wait a few seconds, call ``list_keys()``, and revoke the key
-        that has your label but is not one you hold, before you try again.
-        After the retry succeeds, list the keys again and revoke any such key
-        that was created after your first call began.
+        ends. Wait a few seconds, call ``list_keys()``, and revoke any key
+        that has the label of the failed call and whose ``key_prefix`` is not
+        one you hold, then retry with a new label. After the retry succeeds,
+        list the keys again and revoke any key that has the label of a failed
+        call and is not one you hold. If the failed call had no label, or its
+        label may be in use elsewhere, do not revoke by label: revoke a key
+        only when you know that nobody holds its ``key_prefix``.
 
         Args:
             agent_id: An agent the key holder can manage. Pass an ``int``.

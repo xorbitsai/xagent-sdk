@@ -218,7 +218,7 @@ with UserClient() as user:
     old_prefix = "Ab12Cd"  # the key_prefix of the runtime key in use today
 
     # 1. Add a new key. Every existing key keeps working.
-    new = user.agents.add_key(agent_id, label="prod-2026-12")
+    new = user.agents.add_key(agent_id, label="prod-2026-12-03-a1b2")
     save_to_secret_manager(new.full_key)  # full_key is shown only once
 
     # 2. Deploy new.full_key to every service that calls this agent.
@@ -236,14 +236,19 @@ Things to know:
 
 - Do not call `rotate_key()` in this flow. It revokes all of the agent's
   keys, including the one you just added.
-- Use a label you have not used before for each `add_key()`. If the call
-  times out or raises `InternalError` (HTTP 500), `XAgentTransportError` or
-  `MalformedResponse`, the key may still have been created, and the server can
-  still be saving it after your connection ends. Wait a few seconds, list the
-  keys, and after a retry has succeeded list them again and revoke every key
-  that has the label of this attempt, was created after your first call began,
-  and whose `key_prefix` is not one you hold.
-- Labels can repeat. Identify a key by `key_id` or `key_prefix`.
+- Give each `add_key()` call, retries included, a label that no key of this
+  agent has used, by you or anyone else (for example one that ends in a random
+  suffix). If the call times out or raises `InternalError` (HTTP 500),
+  `XAgentTransportError` or `MalformedResponse`, the key may still have been
+  created, and the server can still be saving it after your connection ends.
+  Wait a few seconds, list the keys and revoke any key that has the label of
+  the failed call and whose `key_prefix` is not one you hold. Then retry with a
+  new label, and after the retry succeeds check once more and revoke any key
+  that has the label of a failed call and whose `key_prefix` is not one you
+  hold.
+- The server does not require labels to be unique. If the failed call had no
+  label, or its label may be in use elsewhere, do not revoke by label: revoke a
+  key only when you know that nobody holds its `key_prefix`.
 
 ### 6. Multi-turn task
 
@@ -1160,7 +1165,7 @@ can reach.
 | `user.agents.create(*, name, instructions, generate_runtime_key=True, metadata=None)` | `AgentCreateResult` | POST `/v1/agents`; `runtime_full_key` is one-time |
 | `user.agents.create_from_template(template_id, *, overrides=None, generate_runtime_key=True)` | `AgentCreateResult` | POST `/v1/agents/from-template`; 404 → `TemplateNotFound` |
 | `user.agents.rotate_key(agent_id)` | `RotateKeyResult` | POST `/v1/agents/{agent_id}/api-key`; revokes all of the agent's runtime keys, including any added with `add_key()`, and issues one new key |
-| `user.agents.add_key(agent_id, *, label=None)` | `AddedKeyResult` | POST `/v1/agents/{agent_id}/api-keys`; adds a runtime key and leaves the agent's other keys working, the opposite of `rotate_key()`; `full_key` is one-time; `key_id` is what `revoke_key()` takes; `label` is optional, the server takes 1 to 100 characters with at least one that is not whitespace (the SDK does not check it) and the same label can be used twice; `agent_id` must be an `int`, else `TypeError` before any request; not safe to resend, a second call adds another key; after a timeout, an HTTP 500 `InternalError`, `XAgentTransportError` or `MalformedResponse` the key may exist, so wait a few seconds, list the keys and revoke the one with your label that you do not hold, and after the retry succeeds list again and revoke any such key created after your first call began (an HTTP 409 means no key was created); 401 → `InvalidAPIKey`; 404 → `AgentNotFound`; a bad `label` or an out-of-range id → `InvalidInput` (422); a server error or a prefix conflict (409) → `InternalError`; a server without this route answers 404 or 405 without the V1 envelope → `InternalError` |
+| `user.agents.add_key(agent_id, *, label=None)` | `AddedKeyResult` | POST `/v1/agents/{agent_id}/api-keys`; adds a runtime key and leaves the agent's other keys working, the opposite of `rotate_key()`; `full_key` is one-time; `key_id` is what `revoke_key()` takes; `label` is optional, the server takes 1 to 100 characters with at least one that is not whitespace (the SDK does not check it) and does not require it to be unique, so give every call, retries included, a label no key of the agent has used; `agent_id` must be an `int`, else `TypeError` before any request; not safe to resend, a second call adds another key; after a timeout, an HTTP 500 `InternalError`, `XAgentTransportError` or `MalformedResponse` the key may exist, so wait a few seconds, list the keys and revoke the one with the failed call's label that you do not hold, retry with another label, and after the retry succeeds list again and revoke any key with a failed call's label that you do not hold; if the failed call had no label, or its label may be in use elsewhere, do not revoke by label (an HTTP 409 means no key was created); 401 → `InvalidAPIKey`; 404 → `AgentNotFound`; a bad `label` or an out-of-range id → `InvalidInput` (422); a server error or a prefix conflict (409) → `InternalError`; a server without this route answers 404 or 405 without the V1 envelope → `InternalError` |
 | `user.agents.get_skills(agent_id)` | `list[str]` | GET `/v1/agents/{agent_id}/skills`; 404 → `AgentNotFound`; a body that is not the expected object raises `MalformedResponse` (never `[]`) |
 | `user.agents.list_keys(agent_id, *, include_revoked=False)` | `list[RuntimeKeyInfo]` | GET `/v1/agents/{agent_id}/api-keys`; newest first, never includes a secret; revoked keys only with `include_revoked=True`, paused keys always; 404 → `AgentNotFound`; a body that is not the expected array → `MalformedResponse`, never an empty list; a server without this route answers 404 → `InternalError` |
 | `user.agents.revoke_key(agent_id, key_id)` | `RevokeKeyResult` | DELETE `/v1/agents/{agent_id}/api-keys/{key_id}`; revokes that one key and leaves the agent's other keys working; no call reverses it; calling again is safe and returns `revoked=False`; a key that a still-settling rotation had already revoked is such a no-op and can be restored if that rotation's new key cannot be delivered, so list the keys again once the rotation settles and revoke the key if it is active; unknown agent → `AgentNotFound`, a key id the agent does not have → `APIKeyNotFound`; a server without this route answers 404 or 405 → `InternalError` |

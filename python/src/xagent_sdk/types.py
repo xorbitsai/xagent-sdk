@@ -1361,7 +1361,7 @@ def _parse_add_key(data: Any) -> AddedKeyResult:
     what = "runtime key addition"
     hint = (
         "the key may already have been created; list the agent's keys and "
-        "revoke the one with your label that you do not hold"
+        "see the add_key() documentation before you revoke one"
     )
     failure: MalformedResponse | None = None
     try:
