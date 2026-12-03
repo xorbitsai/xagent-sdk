@@ -84,6 +84,7 @@ class TestRequestBody:
                 {"description": "Answers billing questions."},
             ),
             ({"instructions": "Be brief."}, {"instructions": "Be brief."}),
+            ({"execution_mode": "think"}, {"execution_mode": "think"}),
             ({"models": {"visual": 3}}, {"models": {"visual": 3}}),
             ({"models": {"visual": None}}, {"models": {"visual": None}}),
             ({"models": {}}, {"models": {}}),
@@ -113,6 +114,7 @@ class TestRequestBody:
             "name",
             "description",
             "instructions",
+            "execution-mode",
             "one-slot",
             "clear-slot",
             "empty-models",
@@ -126,6 +128,28 @@ class TestRequestBody:
         self, kwargs: dict[str, Any], body: dict[str, Any]
     ) -> None:
         assert _sent(**kwargs) == body
+
+    @pytest.mark.parametrize("mode", ["flash", "balanced", "think", "auto"])
+    def test_execution_mode_is_sent_as_given(self, mode: str) -> None:
+        assert _sent(execution_mode=mode) == {"execution_mode": mode}
+
+    def test_execution_mode_is_not_sent_when_left_out(self) -> None:
+        assert "execution_mode" not in _sent(name="x")
+        assert "execution_mode" not in _sent(models={"general": 1})
+
+    @pytest.mark.parametrize("mode", ["THINK", " think", "graph", ""])
+    def test_a_value_outside_the_four_is_sent_unchanged_not_refused_locally(
+        self, mode: str
+    ) -> None:
+        # The server is the only judge of the allowed values.
+        assert _sent(execution_mode=mode) == {"execution_mode": mode}
+
+    def test_execution_mode_sits_with_the_other_fields_in_one_body(self) -> None:
+        assert _sent(name="A", execution_mode="auto", models={"general": 1}) == {
+            "name": "A",
+            "execution_mode": "auto",
+            "models": {"general": 1},
+        }
 
     def test_nothing_passed_sends_an_empty_object_not_an_empty_body(self) -> None:
         captured: list[httpx.Request] = []
@@ -178,7 +202,7 @@ class TestRefusedBeforeAnyRequest:
             c.agents.update(7, "Billing")  # type: ignore[call-arg]
         assert captured == []
 
-    @pytest.mark.parametrize("field", ["skills", "execution_mode", "visibility"])
+    @pytest.mark.parametrize("field", ["skills", "visibility"])
     def test_an_unknown_argument_raises_type_error(self, field: str) -> None:
         captured: list[httpx.Request] = []
         with _make_user(_capture(captured)) as c, pytest.raises(TypeError):
@@ -315,6 +339,70 @@ class TestErrors:
         assert exc.value.http_status == 400
         assert "cannot be null" in exc.value.message
         assert exc.value.details is None
+
+    def test_a_refused_execution_mode_is_invalid_input_422(self) -> None:
+        body = {
+            "error": {
+                "code": "invalid_input",
+                "message": (
+                    "Input should be 'flash', 'balanced', 'think' or 'auto' "
+                    "(execution_mode)"
+                ),
+            }
+        }
+        captured: list[httpx.Request] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            captured.append(req)
+            return httpx.Response(422, json=body)
+
+        with _make_user(handler) as c, pytest.raises(InvalidInput) as exc:
+            c.agents.update(1, execution_mode="THINK")
+        # The request really carried the value and the error came from the
+        # server's answer, not from a local check.
+        assert len(captured) == 1
+        assert json.loads(captured[0].content) == {"execution_mode": "THINK"}
+        assert exc.value.http_status == 422
+        assert "(execution_mode)" in exc.value.message
+        assert exc.value.details is None
+
+    def test_a_null_execution_mode_is_sent_as_null_and_400_is_invalid_input(
+        self,
+    ) -> None:
+        body = {
+            "error": {
+                "code": "invalid_input",
+                "message": (
+                    "execution_mode cannot be null; omit it to keep the stored value."
+                ),
+            }
+        }
+        captured: list[httpx.Request] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            captured.append(req)
+            return httpx.Response(400, json=body)
+
+        with _make_user(handler) as c, pytest.raises(InvalidInput) as exc:
+            c.agents.update(1, execution_mode=None)  # type: ignore[arg-type]
+        assert json.loads(captured[0].content) == {"execution_mode": None}
+        assert exc.value.http_status == 400
+        assert "execution_mode cannot be null" in exc.value.message
+
+    def test_an_older_server_refusing_the_field_is_invalid_input_422(self) -> None:
+        body = {
+            "error": {
+                "code": "invalid_input",
+                "message": "Extra inputs are not permitted (execution_mode)",
+            }
+        }
+        with (
+            _make_user(lambda req: httpx.Response(422, json=body)) as c,
+            pytest.raises(InvalidInput) as exc,
+        ):
+            c.agents.update(1, execution_mode="think")
+        assert exc.value.http_status == 422
+        assert "Extra inputs are not permitted" in exc.value.message
 
     def test_a_duplicate_name_is_invalid_input(self) -> None:
         body = {
@@ -627,6 +715,9 @@ class TestDocumentation:
         assert "workforce_config_changed" in doc
         assert 'details["models"]' in doc
         assert "ModelNotAssignable" in doc
+        for word in ("flash", "balanced", "think", "auto", "THINK"):
+            assert word in doc
+        assert "Extra inputs are not permitted" in doc
         assert '{"slot": str, "id": int, "reason": str}' in flat
         assert "list_assignable_models()" in doc
         assert "falls back to a default model for that slot without an error" in flat

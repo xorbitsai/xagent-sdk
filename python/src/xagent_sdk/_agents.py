@@ -159,18 +159,33 @@ class AgentsAPI:
         name: str | _Unset = _UNSET,
         description: str | _Unset = _UNSET,
         instructions: str | _Unset = _UNSET,
+        execution_mode: str | _Unset = _UNSET,
         models: Mapping[str, int | None] | _Unset = _UNSET,
     ) -> AgentDetail:
         """``PATCH /v1/agents/{agent_id}`` -- change an agent's name,
-        description, instructions or model slots.
+        description, instructions, execution mode or model slots.
 
         Only the arguments you pass are sent; an argument you leave out keeps
         its stored value. Passing nothing sends ``{}``, changes nothing and
-        returns the current configuration. ``name``, ``description`` and
-        ``instructions`` cannot be ``None``: the type hints exclude it, and a
-        ``None`` passed anyway is sent as ``null`` and refused (HTTP 400); to
-        empty ``description`` or ``instructions`` pass ``""``. A value equal
-        to the stored one changes nothing.
+        returns the current configuration. ``name``, ``description``,
+        ``instructions`` and ``execution_mode`` cannot be ``None``: the type
+        hints exclude it, and a ``None`` passed anyway is sent as ``null`` and
+        refused (HTTP 400); to empty ``description`` or ``instructions`` pass
+        ``""``. A value equal to the stored one changes nothing.
+
+        ``execution_mode`` is how a task of this agent works: ``"flash"``
+        is a short path for simple tasks that can still call tools,
+        ``"balanced"`` reasons and calls tools step by step, ``"think"``
+        plans the steps first and then runs them, and ``"auto"`` lets the
+        model choose between answering directly, working step by step and
+        planning first. The SDK sends the value as given and does not check
+        it; the server accepts exactly these four lowercase values, and any
+        other value, a different case included (``"THINK"``), is refused with
+        ``InvalidInput`` (HTTP 422).
+        ``AgentDetail.execution_mode`` of ``get()`` can hold a value outside
+        the four (an agent saved by another path); it cannot be passed back
+        as is, so send one of the four to change it. A server that predates
+        this argument answers HTTP 422 ``Extra inputs are not permitted``.
 
         ``models`` is merged slot by slot: only the slots in the mapping
         change (``general``, ``small_fast``, ``visual`` and ``compact``), the
@@ -196,15 +211,16 @@ class AgentsAPI:
         while: the server keeps the agent's settings cached per task, and how
         long depends on the task's state and on the server process. If the
         agent is the manager or an enabled worker of a workforce and its
-        ``instructions`` or ``models`` changed, an ongoing workforce
-        conversation can be rejected with ``workforce_config_changed`` on its
-        next turn (a preview conversation in the workforce builder is not
-        checked, and neither is a conversation that started before the
-        check). The result is the agent as stored after the change, read as in
-        ``get()``. Nothing checks that the agent is unchanged since you read
-        it: of two concurrent writers, the later one overwrites the earlier
-        one's value for the same field or slot. To change one slot without a
-        read, pass only that slot.
+        ``instructions``, ``execution_mode`` or ``models`` changed, an
+        ongoing workforce conversation can be rejected with
+        ``workforce_config_changed`` on its next turn (a preview
+        conversation in the workforce builder is not checked, and neither is
+        a conversation that started before the check). The result is the
+        agent as stored after the change, read as in ``get()``. Nothing
+        checks that the agent is unchanged since you read it: of two
+        concurrent writers, the later one overwrites the earlier one's value
+        for the same field or slot. To change one slot without a read, pass
+        only that slot.
 
         A task resolves each model slot as the user it runs as. If that user
         cannot use the model, a task started on this agent falls back to a
@@ -227,7 +243,8 @@ class AgentsAPI:
             InvalidInput: the server rejected the request and nothing was
                 changed; ``http_status`` says which kind.
 
-                HTTP 422: a value is malformed (an empty ``name``, a
+                HTTP 422: a value is malformed (an ``execution_mode`` other
+                than the four values above, an empty ``name``, a
                 ``name`` over 200 characters, text containing a NUL
                 character, a ``description`` or ``instructions`` over
                 1000000 characters, a model id that is zero,
@@ -235,14 +252,13 @@ class AgentsAPI:
                 a value the server cannot read as the expected type), or
                 ``agent_id`` is out of range.
 
-                HTTP 400: ``name``, ``description`` or ``instructions`` is
-                ``None``; ``name`` is already used by another agent; or
-                ``description`` or ``instructions`` is longer than 10000
-                characters (up to 1000000) and also longer than the value
-                stored now (a
-                stored value that is already longer can be kept or
-                shortened). A request refused for one of these is not
-                checked for its model slots.
+                HTTP 400: ``name``, ``description``, ``instructions`` or
+                ``execution_mode`` is ``None``; ``name`` is already used by
+                another agent; or ``description`` or ``instructions`` is
+                longer than 10000 characters (up to 1000000) and also longer
+                than the value stored now (a stored value that is already
+                longer can be kept or shortened). A request refused for one
+                of these is not checked for its model slots.
             ModelNotAssignable: a model slot cannot take the requested model
                 (HTTP 400) and nothing was changed. ``details["models"]`` is
                 a list with one entry for each refused slot, in the order
@@ -277,6 +293,7 @@ class AgentsAPI:
             ("name", name),
             ("description", description),
             ("instructions", instructions),
+            ("execution_mode", execution_mode),
         ):
             if value is not _UNSET:
                 body[key] = value
