@@ -257,10 +257,11 @@ class AgentsAPI:
 
                 HTTP 400: ``name``, ``description``, ``instructions`` or
                 ``execution_mode`` is ``None``; ``name`` is already used by
-                another agent; or ``description`` or ``instructions`` is
-                longer than 10000 characters (up to 1000000) and also longer
-                than the value stored now (a stored value that is already
-                longer can be kept or shortened). A request refused for one
+                another agent; or ``description`` is longer than 10000
+                characters (up to 1000000) and also longer than the value
+                stored now (a stored value that is already longer can be kept
+                or shortened). ``instructions`` has no such limit; only the
+                1000000-character bound applies to it. A request refused for one
                 of these is not checked for its model slots.
             ModelNotAssignable: a model slot cannot take the requested model
                 (HTTP 400) and nothing was changed. ``details["models"]`` is
