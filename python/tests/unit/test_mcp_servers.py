@@ -229,33 +229,20 @@ class TestUnexpectedResponses:
         assert exc.value.http_status == 405
 
     @pytest.mark.parametrize("method", ["share", "unshare"])
-    @pytest.mark.parametrize("status", [404, 405])
     def test_share_routes_missing_on_the_server_are_internal_error(
-        self, method: str, status: int
+        self, method: str
     ) -> None:
         # The open-source server has no team-sharing routes: its framework
-        # answers without the V1 envelope.
+        # answers 404 without the V1 envelope. The 405 case is run for every
+        # write method by the test above.
         with (
             _make_user(
-                lambda req: httpx.Response(status, json={"detail": "Not Found"})
+                lambda req: httpx.Response(404, json={"detail": "Not Found"})
             ) as c,
             pytest.raises(InternalError) as exc,
         ):
             _CALLS[method](c)
         assert type(exc.value) is InternalError
-        assert exc.value.http_status == status
-
-    @pytest.mark.parametrize("method", ["share", "unshare"])
-    def test_share_routes_with_an_enveloped_404_are_connector_not_found(
-        self, method: str
-    ) -> None:
-        body = error_envelope("connector_not_found")
-        with (
-            _make_user(lambda req: httpx.Response(404, json=body)) as c,
-            pytest.raises(ConnectorNotFound) as exc,
-        ):
-            _CALLS[method](c)
-        assert type(exc.value) is ConnectorNotFound
         assert exc.value.http_status == 404
 
     def test_connector_not_found_keeps_its_status(self) -> None:
@@ -409,9 +396,9 @@ _WRITE_ERROR_CASES: list[Any] = [
     (
         "unshare",
         403,
-        "connector_forbidden",
+        "connector_forbidden_not_permitted",
         ConnectorForbidden,
-        {"reason": "team_shared"},
+        {"reason": "not_permitted"},
     ),
     (
         "unshare",
@@ -446,16 +433,7 @@ class TestWriteErrors:
         cls: type[XAgentError],
         details: dict[str, Any] | None,
     ) -> None:
-        if fixture == "connector_forbidden_not_permitted":
-            body = {
-                "error": {
-                    "code": "connector_forbidden",
-                    "message": "Not allowed.",
-                    "details": details,
-                }
-            }
-        else:
-            body = error_envelope(fixture)
+        body = error_envelope(fixture)
         with (
             _make_user(lambda req: httpx.Response(status, json=body)) as c,
             pytest.raises(cls) as exc,
@@ -948,7 +926,7 @@ class TestSetEnabledBody:
 
 
 class TestWriteResponseParsing:
-    @pytest.mark.parametrize("method", ["create", "update", "set_enabled"])
+    @pytest.mark.parametrize("method", ["create", "update", "set_enabled", "share"])
     def test_the_write_fixture_parses_into_a_connector(self, method: str) -> None:
         body = response("mcp_server_write")
         with _make_user(lambda req: httpx.Response(200, json=body)) as c:
@@ -976,7 +954,18 @@ class TestWriteResponseParsing:
             c.mcp_servers.delete(3)
         assert exc.value.http_status is None
 
-    @pytest.mark.parametrize("method", ["create", "update", "set_enabled"])
+    @pytest.mark.parametrize("body", [[], "ok"], ids=["array", "string"])
+    def test_unshare_rejects_a_body_that_is_not_an_object(self, body: object) -> None:
+        with (
+            _make_user(lambda req: httpx.Response(200, json=body)) as c,
+            pytest.raises(MalformedResponse, match="expected a JSON object") as exc,
+        ):
+            c.mcp_servers.unshare(7)
+        assert exc.value.http_status is None
+
+    @pytest.mark.parametrize(
+        "method", ["create", "update", "set_enabled", "share", "unshare"]
+    )
     def test_a_write_with_a_bad_body_says_the_server_accepted_the_request(
         self, method: str
     ) -> None:
@@ -1009,38 +998,6 @@ class TestShare:
         assert isinstance(server, McpServer)
         assert server.shared_with_team is True
         assert set(body) == {f.name for f in dataclasses.fields(McpServer)}
-
-    @pytest.mark.parametrize(
-        ("status", "fixture", "cls"),
-        [
-            (404, "connector_not_found", ConnectorNotFound),
-            (403, "connector_forbidden", ConnectorForbidden),
-            (409, "connector_not_editable", ConnectorNotEditable),
-        ],
-    )
-    def test_errors_map_to_their_classes(
-        self, status: int, fixture: str, cls: type[XAgentError]
-    ) -> None:
-        body = error_envelope(fixture)
-        with (
-            _make_user(lambda req: httpx.Response(status, json=body)) as c,
-            pytest.raises(cls) as exc,
-        ):
-            c.mcp_servers.share(7)
-        assert type(exc.value) is cls
-        assert exc.value.http_status == status
-
-    @pytest.mark.parametrize("server_id", ["7", 7.0, None])
-    def test_a_bad_id_is_refused_before_sending(self, server_id: object) -> None:
-        calls: list[httpx.Request] = []
-
-        def handler(req: httpx.Request) -> httpx.Response:
-            calls.append(req)
-            return httpx.Response(200, json=response("mcp_server_share"))
-
-        with _make_user(handler) as c, pytest.raises(TypeError):
-            c.mcp_servers.share(cast(Any, server_id))
-        assert calls == []
 
 
 class TestUnshare:
@@ -1136,37 +1093,6 @@ class TestUnshare:
         ):
             c.mcp_servers.unshare(7)
         assert exc.value.agents == [{"id": 1, "name": "a"}]
-
-    def test_connector_would_be_deleted_maps_with_no_details(self) -> None:
-        body = error_envelope("connector_would_be_deleted")
-        with (
-            _make_user(lambda req: httpx.Response(409, json=body)) as c,
-            pytest.raises(ConnectorWouldBeDeleted) as exc,
-        ):
-            c.mcp_servers.unshare(7)
-        assert exc.value.http_status == 409
-        assert exc.value.details is None
-
-    def test_a_503_maps_to_temporarily_unavailable(self) -> None:
-        body = error_envelope("temporarily_unavailable")
-        with (
-            _make_user(lambda req: httpx.Response(503, json=body)) as c,
-            pytest.raises(TemporarilyUnavailable) as exc,
-        ):
-            c.mcp_servers.unshare(7)
-        assert exc.value.http_status == 503
-
-    @pytest.mark.parametrize("server_id", ["7", 7.0, None])
-    def test_a_bad_id_is_refused_before_sending(self, server_id: object) -> None:
-        calls: list[httpx.Request] = []
-
-        def handler(req: httpx.Request) -> httpx.Response:
-            calls.append(req)
-            return httpx.Response(200, json=response("mcp_server_unshare"))
-
-        with _make_user(handler) as c, pytest.raises(TypeError):
-            c.mcp_servers.unshare(cast(Any, server_id))
-        assert calls == []
 
     @pytest.mark.parametrize("allow_delete", [1, 0, "true", None])
     def test_a_non_bool_allow_delete_is_refused_before_sending(

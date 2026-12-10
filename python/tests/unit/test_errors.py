@@ -276,7 +276,7 @@ class TestConnectorInUseAgents:
         "details",
         [None, "x", ["a"], {}, {"agents": None}, {"agents": 3}, {"agents": "x"}],
     )
-    def test_construction_never_raises_on_odd_details(self, details: object) -> None:
+    def test_odd_details_give_no_agents_without_raising(self, details: object) -> None:
         err = ConnectorInUse(
             "connector_in_use",
             "m",
@@ -293,6 +293,15 @@ class TestConnectorInUseAgents:
         assert err.agents == agents
         assert err.agents is not agents
         assert err.retry_after == 2
+
+    def test_agent_entries_are_kept_as_sent(self) -> None:
+        # Entries are not checked against the documented keys, so an entry
+        # of another shape still reaches the caller.
+        err = ConnectorInUse(
+            "connector_in_use", "m", 409, details={"agents": [{"foo": 1}]}
+        )
+        assert err.agents == [{"foo": 1}]
+        assert err.agents is not err.agents
 
 
 class TestCodeMapFixtures:

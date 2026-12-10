@@ -2,8 +2,9 @@
 
 An MCP connector (an "MCP server" in the API) gives agents tools from an
 external MCP endpoint. This namespace lets the personal-key holder read
-the connectors they can see, and create, change, switch on or off and
-delete their own.
+the connectors they can see; create, change, switch on or off and delete
+their own; and, on a deployment that supports team sharing, share a
+connector with their team and stop sharing it.
 
 This module is internal -- consumers reach it via ``user_client.mcp_servers``
 -- so the class is exported via the user client and not re-exported from

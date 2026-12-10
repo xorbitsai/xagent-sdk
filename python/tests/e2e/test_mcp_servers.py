@@ -12,8 +12,12 @@ The share test changes team state, so it needs a second opt-in:
 ``XAGENT_E2E_TEAM_SHARING=admin``. It requires a server that supports team
 sharing and a key holder who is on a team and is its admin. Without the
 variable it is skipped before it touches team state; with it, a 403, 404 or
-405 fails the test. Whatever happens once the share is sent, the test stops
-sharing the connector before the fixture deletes it.
+405 fails the test. Once the share is sent, the test tries to stop sharing
+the connector before the fixture deletes it, even when an earlier step
+failed. If that last unshare fails for any reason other than the connector
+being gone, the test fails with that error, because the connector may still
+be shared with the team: the fixture's delete removes only the key
+holder's own link.
 """
 
 import contextlib
@@ -166,5 +170,9 @@ def test_share_and_unshare_a_connector(
         assert again.id == server_id
         assert again.connector_deleted is False
     finally:
-        with contextlib.suppress(Exception):
+        # A connector that no longer exists cannot stay shared, so only that
+        # error is ignored. Any other failure fails the test: the fixture then
+        # deletes only the key holder's own link, and the team may still
+        # share the connector.
+        with contextlib.suppress(ConnectorNotFound):
             api.unshare(server_id)

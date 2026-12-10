@@ -194,24 +194,25 @@ class ConnectorNameConflict(XAgentError):
 class ConnectorNotEditable(XAgentError):
     """HTTP 409, code ``connector_not_editable``.
 
-    Raised by ``UserClient.mcp_servers.update()`` and ``delete()`` when the
-    connector cannot be changed through the API. ``details["reason"]`` says
-    why: ``catalog`` (an app connection from the catalog, which can only be
-    changed in the web app), ``managed_elsewhere`` (another account manages
-    its OAuth connection), ``authorized_by_others`` (other accounts hold
-    authorizations that changing ``url``, ``auth.issuer`` or
-    ``auth.resource_metadata_url`` would keep; make that change in the web
-    app) or
-    ``unknown``. Treat any other string as an unknown reason.
+    Raised by ``UserClient.mcp_servers.update()``, ``delete()`` and
+    ``share()`` when the connector cannot be changed through the API.
+    ``details["reason"]`` says why: ``catalog`` (an app connection from the
+    catalog, which can only be changed in the web app), ``managed_elsewhere``
+    (another account manages its OAuth connection), ``authorized_by_others``
+    (other accounts hold authorizations that changing ``url``,
+    ``auth.issuer`` or ``auth.resource_metadata_url`` would keep; make that
+    change in the web app) or ``unknown``. Treat any other string as an
+    unknown reason.
     """
 
 
 class ConnectorForbidden(XAgentError):
     """HTTP 403, code ``connector_forbidden``.
 
-    Raised by ``UserClient.mcp_servers.update()``, ``delete()`` and
-    ``set_enabled()`` when the key holder may not make the change, and by
-    ``create()`` when the server refuses the holder a new connector.
+    Raised by ``UserClient.mcp_servers.update()``, ``delete()``,
+    ``set_enabled()``, ``share()`` and ``unshare()`` when the key holder may
+    not make the change, and by ``create()`` when the server refuses the
+    holder a new connector.
     ``details["reason"]`` says why: ``team_shared`` (the connector reaches
     the holder only through their team, so it is read-only) or
     ``not_permitted`` (the holder lacks the right to change it, for example
@@ -229,36 +230,26 @@ class ConnectorInUse(XAgentError):
     example with ``agents.replace_connectors()``) and retry. Nothing was
     changed.
 
-    ``agents`` is a list of ``{"id": int, "name": str}`` objects, copied
-    from ``details["agents"]``; it is ``[]`` when ``details`` is missing or
-    has another shape. It can also be empty when the selection changed
-    during the request; retry then.
+    ``details["reason"]`` is ``selected_by_team_agent`` today. Treat any
+    other string the same way.
+
+    ``agents`` holds the object entries of ``details["agents"]`` as the
+    server sent them, without checking their keys or value types; each is
+    ``{"id": int, "name": str}`` today. Entries that are not objects are
+    skipped. It is ``[]`` when ``details`` is missing or not an object, or
+    when ``details["agents"]`` is missing or not a list. It can also be
+    empty when the selection changed during the request; retry then.
+    Reading it never raises, and each read returns a new list.
     """
 
-    agents: list[dict[str, Any]]
-
-    def __init__(
-        self,
-        code: str,
-        message: str,
-        http_status: int | None = None,
-        *,
-        details: dict[str, Any] | None = None,
-        retry_after: int | None = None,
-    ) -> None:
-        super().__init__(
-            code,
-            message,
-            http_status,
-            details=details,
-            retry_after=retry_after,
-        )
-        agents = details.get("agents") if isinstance(details, dict) else None
-        self.agents = (
-            [dict(a) for a in agents if isinstance(a, dict)]
-            if isinstance(agents, list)
-            else []
-        )
+    @property
+    def agents(self) -> list[dict[str, Any]]:
+        """The object entries of ``details["agents"]``; see the class docstring."""
+        details = self.details if isinstance(self.details, dict) else {}
+        agents = details.get("agents")
+        if not isinstance(agents, list):
+            return []
+        return [dict(a) for a in agents if isinstance(a, dict)]
 
 
 class ConnectorWouldBeDeleted(XAgentError):
@@ -410,6 +401,11 @@ class TemporarilyUnavailable(XAgentError):
 
     When the server could not take the answer at all, ``details["accepted"]``
     is ``False``: nothing was written and the reply can be sent again.
+
+    ``UserClient.mcp_servers.unshare()`` also raises it when the caller's
+    team changed while the request was running. Nothing was written and
+    ``details`` is None; retrying applies the unshare to the caller's
+    current team.
     """
 
 
@@ -505,13 +501,17 @@ class MalformedResponse(XAgentError):
 
     ``UserClient.mcp_servers.list()``, ``get()`` and ``list_tools()`` raise it
     in the same three cases. ``list()`` never folds a wrong-shaped body into an
-    empty list. ``mcp_servers.create()``, ``update()``, ``delete()`` and
-    ``set_enabled()`` raise it in the same three cases as well, and also when
-    a 200 body does not match the expected shape; the server has accepted the
-    write by then. ``update()`` and ``set_enabled()`` can be repeated safely,
-    ``delete()`` raises ``ConnectorNotFound`` (or ``ConnectorForbidden`` while
-    the team still shares the connector) if the first call went through, and
-    a retried ``create()`` raises ``ConnectorNameConflict``.
+    empty list. ``mcp_servers.create()``, ``update()``, ``delete()``,
+    ``set_enabled()``, ``share()`` and ``unshare()`` raise it in the same three
+    cases as well, and also when a 200 body does not match the expected shape;
+    the server has accepted the write by then. ``update()``, ``set_enabled()``
+    and ``share()`` can be repeated safely. A repeated ``unshare()`` with the
+    same arguments returns ``connector_deleted=False`` or raises
+    ``ConnectorNotFound`` if the first call went through; both mean the
+    unshare is done. ``delete()`` raises ``ConnectorNotFound`` (or
+    ``ConnectorForbidden`` while the team still shares the connector) if the
+    first call went through, and a retried ``create()`` raises
+    ``ConnectorNameConflict``.
 
     ``TaskInfo.parsed()`` and ``RunResult.parsed()`` raise it when the
     structured result fields break the server's contract: a ``"ready"``
