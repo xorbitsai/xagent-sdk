@@ -14,6 +14,7 @@ import httpx
 import pytest
 
 from xagent_sdk import (
+    AgentForbidden,
     AgentNotFound,
     AgentToolsUnconfigured,
     APIKeyNotFound,
@@ -249,6 +250,7 @@ class TestFromResponseStableCodes:
             (409, "connector_name_conflict", ConnectorNameConflict),
             (409, "connector_not_editable", ConnectorNotEditable),
             (403, "connector_forbidden", ConnectorForbidden),
+            (403, "agent_forbidden", AgentForbidden),
             (400, "connector_not_shared", ConnectorNotShared),
             (409, "connector_in_use", ConnectorInUse),
             (409, "connector_would_be_deleted", ConnectorWouldBeDeleted),

@@ -85,6 +85,7 @@ EXPECTED_SURFACE: set[str] = {
     "ConnectorNotShared",
     "ModelNotAssignable",
     "AgentToolsUnconfigured",
+    "AgentForbidden",
     "TransportNotSupported",
     "ConnectorUnavailable",
     "ConnectorToolsUnavailable",

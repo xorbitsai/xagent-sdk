@@ -308,6 +308,21 @@ class AgentToolsUnconfigured(XAgentError):
     """
 
 
+class AgentForbidden(XAgentError):
+    """HTTP 403, code ``agent_forbidden``.
+
+    Raised by ``UserClient.agents.update()`` when the key holder can manage
+    the agent but the change needs a team admin: setting ``visibility`` to
+    ``"admins"``, or changing it while it is ``"admins"``, without being a
+    team admin. Nothing was changed. The server checks this last, so a
+    request that is also refused for another reason raises that error
+    instead.
+    ``details["reason"]`` says why: ``team_admin_required`` today. Treat any
+    other string as a refusal too: the change is not allowed for the key
+    holder.
+    """
+
+
 class ConnectorUnavailable(XAgentError):
     """HTTP 409, code ``connector_unavailable``.
 
@@ -793,6 +808,7 @@ _CODE_MAP: dict[str, type[XAgentError]] = {
     "connector_would_be_deleted": ConnectorWouldBeDeleted,
     "model_not_assignable": ModelNotAssignable,
     "agent_tools_unconfigured": AgentToolsUnconfigured,
+    "agent_forbidden": AgentForbidden,
 }
 
 

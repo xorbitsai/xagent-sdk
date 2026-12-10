@@ -8,8 +8,10 @@ clients will use. The routes and the generic error and unexpected-success
 behaviour are covered in ``test_agent_detail_models.py``.
 """
 
+import collections
 import json
 from collections.abc import Callable
+from types import MappingProxyType
 from typing import Any, cast
 
 import httpx
@@ -17,7 +19,9 @@ import pytest
 
 from xagent_sdk import (
     AgentDetail,
+    AgentForbidden,
     AgentNotFound,
+    InternalError,
     InvalidAPIKey,
     InvalidInput,
     MalformedResponse,
@@ -108,6 +112,51 @@ class TestRequestBody:
                 {"name": "A", "models": {"small_fast": 2}},
                 {"name": "A", "models": {"small_fast": 2}},
             ),
+            (
+                {"suggested_prompts": ["Hi", "Help"]},
+                {"suggested_prompts": ["Hi", "Help"]},
+            ),
+            ({"suggested_prompts": []}, {"suggested_prompts": []}),
+            (
+                {
+                    "prompt_context_fields": [
+                        {"name": "customer_id", "max_length": 64, "description": None}
+                    ]
+                },
+                {
+                    "prompt_context_fields": [
+                        {"name": "customer_id", "max_length": 64, "description": None}
+                    ]
+                },
+            ),
+            ({"prompt_context_fields": []}, {"prompt_context_fields": []}),
+            ({"widget_enabled": True}, {"widget_enabled": True}),
+            ({"widget_enabled": False}, {"widget_enabled": False}),
+            (
+                {"allowed_domains": ["example.com", "*"]},
+                {"allowed_domains": ["example.com", "*"]},
+            ),
+            ({"allowed_domains": []}, {"allowed_domains": []}),
+            ({"visibility": "team"}, {"visibility": "team"}),
+            ({"visibility": "admins"}, {"visibility": "admins"}),
+            (
+                {
+                    "name": "A",
+                    "suggested_prompts": ["Hi"],
+                    "prompt_context_fields": [{"name": "c", "max_length": 1}],
+                    "widget_enabled": True,
+                    "allowed_domains": ["a.com"],
+                    "visibility": "admins",
+                },
+                {
+                    "name": "A",
+                    "suggested_prompts": ["Hi"],
+                    "prompt_context_fields": [{"name": "c", "max_length": 1}],
+                    "widget_enabled": True,
+                    "allowed_domains": ["a.com"],
+                    "visibility": "admins",
+                },
+            ),
         ],
         ids=[
             "nothing",
@@ -122,6 +171,17 @@ class TestRequestBody:
             "empty-instructions",
             "everything",
             "name-and-slot",
+            "suggested-prompts",
+            "empty-suggested-prompts",
+            "prompt-context-fields",
+            "empty-prompt-context-fields",
+            "widget-on",
+            "widget-off",
+            "allowed-domains",
+            "empty-allowed-domains",
+            "visibility-team",
+            "visibility-admins",
+            "all-new-fields",
         ],
     )
     def test_only_the_arguments_passed_are_sent(
@@ -172,6 +232,54 @@ class TestRequestBody:
             "models": {"general": 3}
         }
 
+    @pytest.mark.parametrize(
+        "field",
+        [
+            "suggested_prompts",
+            "prompt_context_fields",
+            "widget_enabled",
+            "allowed_domains",
+            "visibility",
+        ],
+    )
+    def test_each_new_field_set_to_none_is_sent_as_null(self, field: str) -> None:
+        assert _sent(**{field: None}) == {field: None}
+
+    def test_any_sequence_type_is_copied_into_a_list(self) -> None:
+        assert _sent(
+            suggested_prompts=collections.UserList(["a"]),
+            allowed_domains=("a.com",),
+            prompt_context_fields=(MappingProxyType({"name": "x", "max_length": 1}),),
+        ) == {
+            "suggested_prompts": ["a"],
+            "allowed_domains": ["a.com"],
+            "prompt_context_fields": [{"name": "x", "max_length": 1}],
+        }
+
+    def test_the_lists_passed_are_not_modified(self) -> None:
+        prompts = ["a", "b"]
+        domains = ["a.com"]
+        fields: list[dict[str, Any]] = [{"name": "x", "max_length": 1}]
+        _sent(
+            suggested_prompts=prompts,
+            allowed_domains=domains,
+            prompt_context_fields=fields,
+        )
+        assert prompts == ["a", "b"]
+        assert domains == ["a.com"]
+        assert fields == [{"name": "x", "max_length": 1}]
+
+    def test_a_value_outside_the_two_visibilities_is_sent_unchanged(self) -> None:
+        assert _sent(visibility="public") == {"visibility": "public"}
+
+    def test_a_non_bool_widget_enabled_is_sent_unchanged(self) -> None:
+        assert _sent(widget_enabled=1) == {"widget_enabled": 1}
+
+    def test_a_new_entry_is_sent_as_given_not_normalized(self) -> None:
+        assert _sent(allowed_domains=[" Shop.Example.COM "]) == {
+            "allowed_domains": [" Shop.Example.COM "]
+        }
+
     def test_the_agent_id_goes_into_the_path(self) -> None:
         captured: list[httpx.Request] = []
         with _make_user(_capture(captured)) as c:
@@ -202,11 +310,30 @@ class TestRefusedBeforeAnyRequest:
             c.agents.update(7, "Billing")  # type: ignore[call-arg]
         assert captured == []
 
-    @pytest.mark.parametrize("field", ["skills", "visibility"])
+    @pytest.mark.parametrize("field", ["skills", "status"])
     def test_an_unknown_argument_raises_type_error(self, field: str) -> None:
         captured: list[httpx.Request] = []
         with _make_user(_capture(captured)) as c, pytest.raises(TypeError):
-            c.agents.update(7, **{field: "x"})  # type: ignore[arg-type]
+            c.agents.update(7, **{field: "x"})
+        assert captured == []
+
+    @pytest.mark.parametrize("field", ["suggested_prompts", "allowed_domains"])
+    def test_a_single_string_list_raises_type_error(self, field: str) -> None:
+        captured: list[httpx.Request] = []
+        with _make_user(_capture(captured)) as c, pytest.raises(TypeError) as exc:
+            c.agents.update(7, **{field: "shop.example.com"})
+        assert field in str(exc.value)
+        assert captured == []
+
+    def test_a_prompt_context_entry_that_is_not_a_mapping_raises_before_any_request(
+        self,
+    ) -> None:
+        captured: list[httpx.Request] = []
+        with (
+            _make_user(_capture(captured)) as c,
+            pytest.raises((TypeError, ValueError)),
+        ):
+            c.agents.update(7, prompt_context_fields=[5])  # type: ignore[list-item]
         assert captured == []
 
     def test_models_that_is_not_a_mapping_raises_before_any_request(self) -> None:
@@ -215,7 +342,7 @@ class TestRefusedBeforeAnyRequest:
             _make_user(_capture(captured)) as c,
             pytest.raises((TypeError, ValueError)),
         ):
-            c.agents.update(7, models=[("general", 1), 5])  # type: ignore[arg-type]
+            c.agents.update(7, models=[("general", 1), 5])
         assert captured == []
 
     def test_a_models_none_is_not_the_unset_marker(self) -> None:
@@ -223,7 +350,7 @@ class TestRefusedBeforeAnyRequest:
         # silently read as "leave unchanged".
         captured: list[httpx.Request] = []
         with _make_user(_capture(captured)) as c, pytest.raises(TypeError):
-            c.agents.update(7, models=None)  # type: ignore[arg-type]
+            c.agents.update(7, models=None)
         assert captured == []
 
 
@@ -335,7 +462,7 @@ class TestErrors:
             return httpx.Response(400, json=body)
 
         with _make_user(handler) as c, pytest.raises(InvalidInput) as exc:
-            c.agents.update(1, name=None)  # type: ignore[arg-type]
+            c.agents.update(1, name=None)
         assert json.loads(captured[0].content) == {"name": None}
         assert exc.value.http_status == 400
         assert "cannot be null" in exc.value.message
@@ -385,7 +512,7 @@ class TestErrors:
             return httpx.Response(400, json=body)
 
         with _make_user(handler) as c, pytest.raises(InvalidInput) as exc:
-            c.agents.update(1, execution_mode=None)  # type: ignore[arg-type]
+            c.agents.update(1, execution_mode=None)
         assert json.loads(captured[0].content) == {"execution_mode": None}
         assert exc.value.http_status == 400
         assert "execution_mode cannot be null" in exc.value.message
@@ -404,6 +531,94 @@ class TestErrors:
             c.agents.update(1, execution_mode="think")
         assert exc.value.http_status == 422
         assert "Extra inputs are not permitted" in exc.value.message
+
+    @pytest.mark.parametrize(
+        "field",
+        [
+            "suggested_prompts",
+            "prompt_context_fields",
+            "widget_enabled",
+            "allowed_domains",
+            "visibility",
+        ],
+    )
+    def test_a_null_new_field_answer_is_invalid_input_400(self, field: str) -> None:
+        body = {
+            "error": {
+                "code": "invalid_input",
+                "message": f"{field} cannot be null; omit it to keep the stored value.",
+            }
+        }
+        captured: list[httpx.Request] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            captured.append(req)
+            return httpx.Response(400, json=body)
+
+        with _make_user(handler) as c, pytest.raises(InvalidInput) as exc:
+            c.agents.update(1, **{field: None})
+        assert json.loads(captured[0].content) == {field: None}
+        assert exc.value.http_status == 400
+
+    def test_403_is_agent_forbidden(self) -> None:
+        body = error_envelope("agent_forbidden")
+        with (
+            _make_user(lambda req: httpx.Response(403, json=body)) as c,
+            pytest.raises(AgentForbidden) as exc,
+        ):
+            c.agents.update(1, visibility="admins")
+        assert type(exc.value) is AgentForbidden
+        assert not isinstance(exc.value, InternalError)
+        assert exc.value.code == "agent_forbidden"
+        assert exc.value.http_status == 403
+        assert exc.value.details == {"reason": "team_admin_required"}
+
+    def test_an_unknown_forbidden_reason_is_still_agent_forbidden(self) -> None:
+        body = error_envelope("agent_forbidden")
+        body["error"]["details"] = {"reason": "something_new"}
+        with (
+            _make_user(lambda req: httpx.Response(403, json=body)) as c,
+            pytest.raises(AgentForbidden) as exc,
+        ):
+            c.agents.update(1, visibility="admins")
+        assert exc.value.details is not None
+        assert exc.value.details["reason"] == "something_new"
+
+    def test_a_visibility_change_on_a_personal_agent_is_invalid_input_400(
+        self,
+    ) -> None:
+        body = {
+            "error": {
+                "code": "invalid_input",
+                "message": (
+                    "visibility applies only to team agents; this agent is "
+                    "personal (team_id is null)."
+                ),
+            }
+        }
+        with (
+            _make_user(lambda req: httpx.Response(400, json=body)) as c,
+            pytest.raises(InvalidInput) as exc,
+        ):
+            c.agents.update(1, visibility="admins")
+        assert exc.value.http_status == 400
+
+    def test_a_list_over_its_limit_is_invalid_input_400(self) -> None:
+        body = {
+            "error": {
+                "code": "invalid_input",
+                "message": (
+                    "suggested_prompts can have at most 20 entries unless it has "
+                    "no more than the stored suggested_prompts."
+                ),
+            }
+        }
+        with (
+            _make_user(lambda req: httpx.Response(400, json=body)) as c,
+            pytest.raises(InvalidInput) as exc,
+        ):
+            c.agents.update(1, suggested_prompts=["x"] * 21)
+        assert exc.value.http_status == 400
 
     def test_a_duplicate_name_is_invalid_input(self) -> None:
         body = {
@@ -723,6 +938,18 @@ class TestDocumentation:
         assert "list_assignable_models()" in doc
         assert "falls back to a default model for that slot without an error" in flat
         assert "such a ``general`` model fails the call" in flat
+        for name in (
+            "suggested_prompts",
+            "prompt_context_fields",
+            "widget_enabled",
+            "allowed_domains",
+            "visibility",
+        ):
+            assert name in doc
+        assert "AgentForbidden" in doc
+        assert "team_admin_required" in doc
+        assert "single string" in flat
+        assert "widget_enabled=False" in doc
 
     def test_readme_lists_the_new_methods_and_reasons(self) -> None:
         from pathlib import Path
@@ -732,6 +959,9 @@ class TestDocumentation:
         assert "| `user.agents.update(agent_id," in text
         assert "| `user.agents.list_assignable_models(agent_id)` |" in text
         assert "ModelForAgent" in text
+        assert "| `AgentForbidden` | 403 | `agent_forbidden`" in text
+        assert "### 19. Change an agent's suggested prompts" in text
+        assert "visibility=..." in text
         assert "| `ModelNotAssignable` | 400 | `model_not_assignable`" in text
         assert "already running can keep using the previous values" in flat
         assert "falls back to a default model for that slot without an error" in flat
