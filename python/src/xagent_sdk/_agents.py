@@ -588,13 +588,19 @@ class AgentsAPI:
             InvalidInput: ``agent_id`` is out of range (HTTP 422).
             InternalError: a server error (HTTP 500), which may come after
                 the change was stored; calling again is safe. A response
-                without the V1 error envelope, carrying its own status.
-            XAgentTransportError: the request did not complete.
+                without the V1 error envelope, carrying its own status (for
+                example a 404 from a server without this route, which is not
+                ``AgentNotFound``).
+            XAgentTransportError: the request did not complete. The change
+                may already be stored; calling again is safe.
             MalformedResponse: the response status is not 200, the body is not
-                JSON, or it is not an agent object.
+                JSON, or it is not an agent object. The change may already be
+                stored; calling again is safe.
         """
         resp = self._client._request("POST", _agent_path(agent_id) + "/publish")
-        return _parse_agent_detail(_json_body(resp, "agent publication"))
+        return _parse_agent_write(
+            _json_body(resp, "agent publication"), "agent publication"
+        )
 
     def unpublish(self, agent_id: int) -> AgentDetail:
         """``POST /v1/agents/{agent_id}/unpublish`` -- unpublish an agent.
@@ -628,13 +634,19 @@ class AgentsAPI:
             InvalidInput: ``agent_id`` is out of range (HTTP 422).
             InternalError: a server error (HTTP 500), which may come after
                 the change was stored; calling again is safe. A response
-                without the V1 error envelope, carrying its own status.
-            XAgentTransportError: the request did not complete.
+                without the V1 error envelope, carrying its own status (for
+                example a 404 from a server without this route, which is not
+                ``AgentNotFound``).
+            XAgentTransportError: the request did not complete. The change
+                may already be stored; calling again is safe.
             MalformedResponse: the response status is not 200, the body is not
-                JSON, or it is not an agent object.
+                JSON, or it is not an agent object. The change may already be
+                stored; calling again is safe.
         """
         resp = self._client._request("POST", _agent_path(agent_id) + "/unpublish")
-        return _parse_agent_detail(_json_body(resp, "agent unpublication"))
+        return _parse_agent_write(
+            _json_body(resp, "agent unpublication"), "agent unpublication"
+        )
 
     def list_keys(self, agent_id: int, *, include_revoked: bool = False) -> _KeyList:
         """``GET /v1/agents/{agent_id}/api-keys`` -- list an agent's runtime keys.

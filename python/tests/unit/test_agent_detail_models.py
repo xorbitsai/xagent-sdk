@@ -230,38 +230,20 @@ class TestRoutes:
 
 
 class TestRequestArguments:
+    @pytest.mark.parametrize("method", ["get", "publish", "unpublish"])
     @pytest.mark.parametrize(
         "agent_id",
         [".", "..", "5/tools", "1", 1.0, None],
         ids=["dot", "dotdot", "slash", "digit-string", "float", "none"],
     )
     def test_non_integer_agent_id_is_refused_before_any_request(
-        self, agent_id: Any
-    ) -> None:
-        captured: list[httpx.Request] = []
-
-        def handler(req: httpx.Request) -> httpx.Response:
-            captured.append(req)
-            return httpx.Response(200, json=response("agent_detail"))
-
-        with _make_user(handler) as c, pytest.raises(TypeError):
-            c.agents.get(agent_id)
-        assert captured == []
-
-    @pytest.mark.parametrize("method", ["publish", "unpublish"])
-    @pytest.mark.parametrize(
-        "agent_id",
-        [".", "..", "5/tools", "1", 1.0, None],
-        ids=["dot", "dotdot", "slash", "digit-string", "float", "none"],
-    )
-    def test_publish_and_unpublish_refuse_a_non_integer_agent_id_before_any_request(
         self, method: str, agent_id: Any
     ) -> None:
         captured: list[httpx.Request] = []
 
         def handler(req: httpx.Request) -> httpx.Response:
             captured.append(req)
-            return httpx.Response(200, json=response("agent_publish"))
+            return httpx.Response(200, json=response("agent_detail"))
 
         with _make_user(handler) as c, pytest.raises(TypeError):
             getattr(c.agents, method)(agent_id)
@@ -343,6 +325,37 @@ class TestAgentDetailParsing:
         assert isinstance(unpublished, AgentDetail)
         assert unpublished.status == "draft"
         assert unpublished.published_at is None
+
+    @pytest.mark.parametrize(
+        ("method", "what"),
+        [("publish", "agent publication"), ("unpublish", "agent unpublication")],
+    )
+    @pytest.mark.parametrize("body", [{}, {"id": "seven"}])
+    def test_publish_and_unpublish_say_the_server_accepted_a_wrong_shaped_200(
+        self, method: str, what: str, body: Any
+    ) -> None:
+        with (
+            _make_user(lambda req: _json_response(body)) as c,
+            pytest.raises(MalformedResponse) as exc,
+        ):
+            getattr(c.agents, method)(7)
+        assert exc.value.http_status is None
+        assert exc.value.message.startswith(f"{what} response did not match")
+        assert exc.value.message.endswith("; the server accepted the request")
+
+    @pytest.mark.parametrize(
+        ("method", "what"),
+        [("publish", "agent publication"), ("unpublish", "agent unpublication")],
+    )
+    def test_publish_and_unpublish_name_themselves_for_a_non_object_200(
+        self, method: str, what: str
+    ) -> None:
+        with (
+            _make_user(lambda req: _json_response([])) as c,
+            pytest.raises(MalformedResponse) as exc,
+        ):
+            getattr(c.agents, method)(7)
+        assert exc.value.message == f"expected a JSON object for {what}, got list"
 
     @pytest.mark.parametrize(
         "body",
