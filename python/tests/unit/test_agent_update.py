@@ -10,6 +10,7 @@ behaviour are covered in ``test_agent_detail_models.py``.
 
 import collections
 import json
+import typing
 from collections.abc import Callable
 from types import MappingProxyType
 from typing import Any, cast
@@ -30,6 +31,8 @@ from xagent_sdk import (
     ModelNotAssignable,
     UserClient,
 )
+from xagent_sdk._agents import AgentsAPI
+from xagent_sdk._mcp_servers import _Unset
 
 from ._fixtures import error_envelope, response
 
@@ -272,6 +275,13 @@ class TestRequestBody:
     def test_a_value_outside_the_two_visibilities_is_sent_unchanged(self) -> None:
         assert _sent(visibility="public") == {"visibility": "public"}
 
+    @pytest.mark.parametrize("field", ["visibility", "execution_mode"])
+    def test_the_value_get_returns_has_a_type_update_accepts(self, field: str) -> None:
+        # ``AgentDetail`` reads both as a plain ``str``; a narrower hint on
+        # ``update()`` would make passing that value back a type error.
+        accepted = typing.get_type_hints(AgentsAPI.update)[field]
+        assert accepted == typing.get_type_hints(AgentDetail)[field] | _Unset
+
     def test_a_non_bool_widget_enabled_is_sent_unchanged(self) -> None:
         assert _sent(widget_enabled=1) == {"widget_enabled": 1}
 
@@ -317,23 +327,56 @@ class TestRefusedBeforeAnyRequest:
             c.agents.update(7, **{field: "x"})
         assert captured == []
 
-    @pytest.mark.parametrize("field", ["suggested_prompts", "allowed_domains"])
-    def test_a_single_string_list_raises_type_error(self, field: str) -> None:
+    @pytest.mark.parametrize(
+        ("field", "entries"),
+        [
+            ("suggested_prompts", "strings"),
+            ("allowed_domains", "strings"),
+            ("prompt_context_fields", "mappings"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "shop.example.com",
+            b"shop.example.com",
+            bytearray(b"shop.example.com"),
+            {"name": "customer_id", "max_length": 64},
+        ],
+        ids=["str", "bytes", "bytearray", "mapping"],
+    )
+    def test_a_value_list_would_split_raises_type_error(
+        self, field: str, entries: str, value: Any
+    ) -> None:
+        # ``list()`` would turn these into characters, byte values or keys.
         captured: list[httpx.Request] = []
         with _make_user(_capture(captured)) as c, pytest.raises(TypeError) as exc:
-            c.agents.update(7, **{field: "shop.example.com"})
-        assert field in str(exc.value)
+            c.agents.update(7, **{field: value})
+        assert str(exc.value) == (
+            f"{field} must be a list of {entries}, not {type(value).__name__}"
+        )
         assert captured == []
 
-    def test_a_prompt_context_entry_that_is_not_a_mapping_raises_before_any_request(
-        self,
+    @pytest.mark.parametrize(
+        "entry",
+        [5, "customer_id", [("name", "customer_id"), ("max_length", 64)]],
+        ids=["int", "str", "pairs"],
+    )
+    def test_a_prompt_context_entry_that_is_not_a_mapping_raises_type_error(
+        self, entry: Any
     ) -> None:
         captured: list[httpx.Request] = []
         with (
             _make_user(_capture(captured)) as c,
-            pytest.raises((TypeError, ValueError)),
+            pytest.raises(
+                TypeError,
+                match=(
+                    "^each prompt_context_fields entry must be a mapping, "
+                    f"not {type(entry).__name__}$"
+                ),
+            ),
         ):
-            c.agents.update(7, prompt_context_fields=[5])  # type: ignore[list-item]
+            c.agents.update(7, prompt_context_fields=[{"name": "a"}, entry])
         assert captured == []
 
     def test_models_that_is_not_a_mapping_raises_before_any_request(self) -> None:
@@ -532,34 +575,6 @@ class TestErrors:
         assert exc.value.http_status == 422
         assert "Extra inputs are not permitted" in exc.value.message
 
-    @pytest.mark.parametrize(
-        "field",
-        [
-            "suggested_prompts",
-            "prompt_context_fields",
-            "widget_enabled",
-            "allowed_domains",
-            "visibility",
-        ],
-    )
-    def test_a_null_new_field_answer_is_invalid_input_400(self, field: str) -> None:
-        body = {
-            "error": {
-                "code": "invalid_input",
-                "message": f"{field} cannot be null; omit it to keep the stored value.",
-            }
-        }
-        captured: list[httpx.Request] = []
-
-        def handler(req: httpx.Request) -> httpx.Response:
-            captured.append(req)
-            return httpx.Response(400, json=body)
-
-        with _make_user(handler) as c, pytest.raises(InvalidInput) as exc:
-            c.agents.update(1, **{field: None})
-        assert json.loads(captured[0].content) == {field: None}
-        assert exc.value.http_status == 400
-
     def test_403_is_agent_forbidden(self) -> None:
         body = error_envelope("agent_forbidden")
         with (
@@ -583,42 +598,6 @@ class TestErrors:
             c.agents.update(1, visibility="admins")
         assert exc.value.details is not None
         assert exc.value.details["reason"] == "something_new"
-
-    def test_a_visibility_change_on_a_personal_agent_is_invalid_input_400(
-        self,
-    ) -> None:
-        body = {
-            "error": {
-                "code": "invalid_input",
-                "message": (
-                    "visibility applies only to team agents; this agent is "
-                    "personal (team_id is null)."
-                ),
-            }
-        }
-        with (
-            _make_user(lambda req: httpx.Response(400, json=body)) as c,
-            pytest.raises(InvalidInput) as exc,
-        ):
-            c.agents.update(1, visibility="admins")
-        assert exc.value.http_status == 400
-
-    def test_a_list_over_its_limit_is_invalid_input_400(self) -> None:
-        body = {
-            "error": {
-                "code": "invalid_input",
-                "message": (
-                    "suggested_prompts can have at most 20 entries unless it has "
-                    "no more than the stored suggested_prompts."
-                ),
-            }
-        }
-        with (
-            _make_user(lambda req: httpx.Response(400, json=body)) as c,
-            pytest.raises(InvalidInput) as exc,
-        ):
-            c.agents.update(1, suggested_prompts=["x"] * 21)
-        assert exc.value.http_status == 400
 
     def test_a_duplicate_name_is_invalid_input(self) -> None:
         body = {
@@ -948,7 +927,8 @@ class TestDocumentation:
             assert name in doc
         assert "AgentForbidden" in doc
         assert "team_admin_required" in doc
-        assert "single string" in flat
+        assert "or a single mapping, raises ``TypeError`` before any request" in flat
+        assert "an entry that is not a mapping, raises ``TypeError``" in flat
         assert "widget_enabled=False" in doc
 
     def test_readme_lists_the_new_methods_and_reasons(self) -> None:

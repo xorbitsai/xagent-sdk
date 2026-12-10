@@ -398,7 +398,7 @@ All SDK exceptions inherit from `XAgentError` and carry `code`,
 | `ConnectorNotShared` | 400 | `connector_not_shared` -- raised by `agents.replace_connectors()` when the agent belongs to a team and the team cannot use the new selection; the team's deployment decides, and it checks the whole new list, so `details["connectors"]` (a list of `{"name", "reason"}`) can name connectors you did not send; `reason` is `not_shared`, `disabled` or `unresolved` today, treat any other string as `not_shared`; `name` can be an empty string; nothing was written |
 | `ModelNotAssignable` | 400 | `model_not_assignable` -- raised by `agents.update()` when a model slot it changes cannot take the requested model; nothing is written; `details["models"]` lists each refused slot, in slot order, as `{"slot", "id", "reason"}` (`id` is the requested model's id), plus `owner_user_id` when `reason` is `owner_cannot_use`; `reason` is `unavailable`, `not_llm` or `owner_cannot_use` (treat any other string as `unavailable`), and a slot sent with the model it already stores is never listed |
 | `AgentToolsUnconfigured` | 409 | `agent_tools_unconfigured` -- raised by `agents.replace_connectors()` when the agent uses the default tool set and has no selection of its own; choose its tools in the web app first; `get_connectors()` never raises it |
-| `AgentForbidden` | 403 | `agent_forbidden` -- raised by `agents.update()` when you can manage the agent but the change needs a team admin: setting `visibility` to `admins`, or changing it while it is `admins`; `details["reason"]` is `team_admin_required` today, treat any other string as a refusal too; nothing is changed, and a request also refused for another reason raises that error instead |
+| `AgentForbidden` | 403 | `agent_forbidden` -- raised by `agents.update()` when you can manage the agent but the change needs a team admin, for example setting `visibility` to `admins` without being a team admin (a team member who is not a team admin cannot see an `admins` agent at all and gets `AgentNotFound` for it instead); `details["reason"]` is `team_admin_required` today, treat any other string as a refusal too; nothing is changed, and a request also refused for another reason raises that error instead |
 | `ConnectorToolsUnavailable` | 502 | `connector_tools_unavailable` -- raised by `mcp_servers.list_tools()` when no tools were loaded; `details["reason"]` and `details["failures"]` (a list of `{"phase", "attempts"}`) say what failed |
 | `TaskBusy` | 409 | `task_busy` |
 | `TaskNotCancellable` | 409 | `task_not_cancellable` -- raised by `cancel()` when the task already ended without being cancelled, or another turn replaced the one the cancel was aimed at; do not retry |
@@ -1198,22 +1198,38 @@ although the change is stored.
 arguments, only the ones you pass are sent. The three lists replace the whole
 stored list, and `[]` clears one. For `suggested_prompts` and
 `allowed_domains` the list `get()` returns can be passed back unchanged. A
-single string for `suggested_prompts` or `allowed_domains` raises
-`TypeError` before any request, because it would be sent as one entry per
-character.
+`str`, `bytes` or `bytearray` value, or a single mapping, in place of any of
+the three lists raises `TypeError` before any request, because it would
+otherwise be split into characters, byte values or keys and sent as entries; so
+does a `prompt_context_fields` entry that is not a mapping.
+
+Running this example changes the agent you name: it stores the prompt, the
+domain and the context field below, turns the widget on, and, if you are a team
+admin, sets `visibility` to `"admins"`, which hides the agent from team members
+who are not team admins. The prompt and the domain are added only when the
+agent does not already have them, so running it again does not add them twice.
 
 ```python
 from xagent_sdk import AgentForbidden, InvalidInput, UserClient
 
 AGENT_ID = 42
+PROMPT = "How do I reset my password?"
+DOMAIN = "shop.example.com"
 
 with UserClient() as user:
     agent = user.agents.get(AGENT_ID)
 
+    prompts = list(agent.suggested_prompts)
+    if PROMPT not in prompts:
+        prompts.append(PROMPT)
+    domains = list(agent.allowed_domains)
+    if DOMAIN not in domains:
+        domains.append(DOMAIN)
+
     updated = user.agents.update(
         AGENT_ID,
-        suggested_prompts=[*agent.suggested_prompts, "How do I reset my password?"],
-        allowed_domains=[*agent.allowed_domains, "shop.example.com"],
+        suggested_prompts=prompts,
+        allowed_domains=domains,
         # Replaces any fields already declared, so include the ones to keep.
         prompt_context_fields=[
             {
@@ -1230,9 +1246,9 @@ with UserClient() as user:
         updated.widget_enabled,
     )
 
-    # If you are a team admin this takes effect: afterwards team members who
-    # are not admins get AgentNotFound for this agent. On a personal agent it
-    # raises InvalidInput.
+    # Only a team admin can do this; afterwards team members who are not team
+    # admins get AgentNotFound for this agent. Anyone else gets AgentForbidden,
+    # and on a personal agent it raises InvalidInput.
     try:
         user.agents.update(AGENT_ID, visibility="admins")
     except AgentForbidden as exc:
@@ -1249,12 +1265,12 @@ unpublish the agent. Removing a website from `allowed_domains` does not end a
 session that website already started; `widget_enabled=False` does.
 
 `visibility` is `"team"` (every team member can manage the agent) or `"admins"`
-(only team admins). Setting it to `"admins"`, or changing it while it is
-`"admins"`, without being a team admin raises `AgentForbidden` (HTTP 403) and
-changes nothing. On a personal agent a `visibility` that differs from the stored
-one raises `InvalidInput` (HTTP 400). Once a team agent is `"admins"`, team
-members who are not team admins, its creator included, get `AgentNotFound`
-from `get()` and `update()` for it.
+(only team admins). Setting it to `"admins"` without being a team admin raises
+`AgentForbidden` (HTTP 403) and changes nothing. On a personal agent a
+`visibility` that differs from the stored one raises `InvalidInput` (HTTP 400).
+Once a team agent is `"admins"`, team members who are not team admins, its
+creator included, cannot see it: they get `AgentNotFound` from `get()` and
+`update()` for it, not `AgentForbidden`.
 
 ## API reference
 
@@ -1283,7 +1299,7 @@ can reach.
 | `user.agents.revoke_key(agent_id, key_id)` | `RevokeKeyResult` | DELETE `/v1/agents/{agent_id}/api-keys/{key_id}`; revokes that one key and leaves the agent's other keys working; no call reverses it; calling again is safe and returns `revoked=False`; a key that a still-settling rotation had already revoked is such a no-op and can be restored if that rotation's new key cannot be delivered, so list the keys again once the rotation settles and revoke the key if it is active; unknown agent → `AgentNotFound`, a key id the agent does not have → `APIKeyNotFound`; a server without this route answers 404 or 405 → `InternalError` |
 | `user.agents.replace_skills(agent_id, skills)` | `AgentSkillsUpdate` | PUT `/v1/agents/{agent_id}/skills`; 404 → `AgentNotFound`; replaces the whole list, `[]` clears it, and the later of two writers wins; a single string raises `TypeError` before any request; a new name that is neither visible nor valid → `InvalidInput` (400); `unresolved_for_caller` lists added names you cannot see, stored anyway |
 | `user.agents.get(agent_id)` | `AgentDetail` | GET `/v1/agents/{agent_id}`; `agent_id` must be an `int` (anything else raises `TypeError` before any request); wire `id` is `agent_id` and wire `user_id` is `owner_user_id`; 404 → `AgentNotFound`; out-of-range id → `InvalidInput` (422); a body that is not the expected object, or lacks a field or has one that cannot be read as its declared type, raises `MalformedResponse` (`models` only has to be an object or `None`) |
-| `user.agents.update(agent_id, *, name=..., description=..., instructions=..., execution_mode=..., models=..., suggested_prompts=..., prompt_context_fields=..., widget_enabled=..., allowed_domains=..., visibility=...)` | `AgentDetail` | PATCH `/v1/agents/{agent_id}`; only the parameters you pass are sent, passing none returns the current configuration; no parameter accepts `None`: a `None` passed anyway for any parameter other than `models` is sent as `null` and refused (400), and `models=None` raises `TypeError` before any request (pass `""` to empty `description` or `instructions`); `execution_mode` is one of `"flash"` (a short path for simple tasks that can still call tools), `"balanced"` (step-by-step reasoning with tools), `"think"` (plan first, then run) or `"auto"` (the model chooses between a direct answer, step-by-step work and a plan), sent as given and not checked by the SDK, and any other value, a different case included, → `InvalidInput` (422), as is the value `get()` returns for an agent saved by another path when it is outside the four; a server that predates `execution_mode`, or `suggested_prompts`, `prompt_context_fields`, `widget_enabled`, `allowed_domains` or `visibility`, answers 422 `Extra inputs are not permitted`; `models` merges slot by slot (`{"visual": None}` clears a slot, a slot you leave out is kept) and is copied into the request; a slot sent with the model it already stores is not checked, any other slot takes only a model `list_assignable_models()` lists with `owner_can_use=True`, and `AgentDetail.models` from `get()` cannot always be passed back as is; `suggested_prompts`, `prompt_context_fields` and `allowed_domains` replace the whole list (`[]` clears it) and a single string raises `TypeError` before any request; the widget also needs the agent to be published, whatever `widget_enabled` is; of two concurrent writers the later one wins, and new tasks use the new values at once while a task already running can keep the previous values for a while; safe to repeat; `agent_id` must be an `int`, else `TypeError` before any request; 404 → `AgentNotFound`; a model slot that cannot take the model → `ModelNotAssignable` (400) with `details["models"]`; a `visibility` change that needs a team admin → `AgentForbidden` (403), and on a personal agent → `InvalidInput` (400); a name already in use, or a description over 10000 characters and longer than the stored one → `InvalidInput` (400); `instructions` has no length limit other than the 1000000-character bound; a malformed value, or an out-of-range id → `InvalidInput` (422); a body that is not the expected agent raises `MalformedResponse`, and the change may already be stored |
+| `user.agents.update(agent_id, *, name=..., description=..., instructions=..., execution_mode=..., models=..., suggested_prompts=..., prompt_context_fields=..., widget_enabled=..., allowed_domains=..., visibility=...)` | `AgentDetail` | PATCH `/v1/agents/{agent_id}`; only the parameters you pass are sent, passing none returns the current configuration; no parameter accepts `None`: a `None` passed anyway for any parameter other than `models` is sent as `null` and refused (400), and `models=None` raises `TypeError` before any request (pass `""` to empty `description` or `instructions`); `execution_mode` is one of `"flash"` (a short path for simple tasks that can still call tools), `"balanced"` (step-by-step reasoning with tools), `"think"` (plan first, then run) or `"auto"` (the model chooses between a direct answer, step-by-step work and a plan), sent as given and not checked by the SDK, and any other value, a different case included, → `InvalidInput` (422), as is the value `get()` returns for an agent saved by another path when it is outside the four; a server that predates `execution_mode`, or `suggested_prompts`, `prompt_context_fields`, `widget_enabled`, `allowed_domains` or `visibility`, answers 422 `Extra inputs are not permitted`; `models` merges slot by slot (`{"visual": None}` clears a slot, a slot you leave out is kept) and is copied into the request; a slot sent with the model it already stores is not checked, any other slot takes only a model `list_assignable_models()` lists with `owner_can_use=True`, and `AgentDetail.models` from `get()` cannot always be passed back as is; `suggested_prompts`, `prompt_context_fields` and `allowed_domains` replace the whole list (`[]` clears it), and a `str`, `bytes`, `bytearray` or single mapping in place of a list, or a `prompt_context_fields` entry that is not a mapping, raises `TypeError` before any request; the widget also needs the agent to be published, whatever `widget_enabled` is; of two concurrent writers the later one wins, and new tasks use the new values at once while a task already running can keep the previous values for a while; safe to repeat; `agent_id` must be an `int`, else `TypeError` before any request; 404 → `AgentNotFound`; a model slot that cannot take the model → `ModelNotAssignable` (400) with `details["models"]`; setting `visibility` to `admins` without being a team admin → `AgentForbidden` (403), and a `visibility` change on a personal agent → `InvalidInput` (400); a name already in use, or a description over 10000 characters and longer than the stored one → `InvalidInput` (400); `instructions` has no length limit other than the 1000000-character bound; a malformed value, or an out-of-range id → `InvalidInput` (422); a body that is not the expected agent raises `MalformedResponse`, and the change may already be stored |
 | `user.agents.publish(agent_id)` | `AgentDetail` | POST `/v1/agents/{agent_id}/publish`; no request body; an agent that is already published is returned as it is and nothing is written; safe to repeat; `agent_id` must be an `int`, else `TypeError` before any request; 404 → `AgentNotFound`; an out-of-range id → `InvalidInput` (422); a server without this route answers 404 without the V1 envelope → `InternalError`; a body that is not the expected agent raises `MalformedResponse`; after an HTTP 500 `InternalError`, `XAgentTransportError` or `MalformedResponse` the change may already be stored, and calling again is safe |
 | `user.agents.unpublish(agent_id)` | `AgentDetail` | POST `/v1/agents/{agent_id}/unpublish`; no request body; work the widget, share link, A2A, other agents and workforces already started is not stopped; an agent that is not published is returned as it is and nothing is written; safe to repeat; `agent_id` must be an `int`, else `TypeError` before any request; 404 → `AgentNotFound`; an out-of-range id → `InvalidInput` (422); a server without this route answers 404 without the V1 envelope → `InternalError`; a body that is not the expected agent raises `MalformedResponse`; after an HTTP 500 `InternalError`, `XAgentTransportError` or `MalformedResponse` the change may already be stored, and calling again is safe |
 | `user.agents.list_assignable_models(agent_id)` | `list[ModelForAgent]` | GET `/v1/agents/{agent_id}/assignable-models`; every `llm` model you can use, in server order, each with `owner_can_use`, which says whether the agent's owner can use it too; a model the owner cannot use is listed with `owner_can_use=False`, and `update()` takes only a model with `owner_can_use=True`; `[]` means you can use no `llm` model; `agent_id` must be an `int`, else `TypeError` before any request; 404 → `AgentNotFound`; an out-of-range id → `InvalidInput` (422); a body that is not an array of models, or an entry whose `owner_can_use` is missing or cannot be read as a bool, raises `MalformedResponse` (never `[]`) |

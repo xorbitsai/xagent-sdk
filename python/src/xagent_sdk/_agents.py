@@ -19,7 +19,7 @@ caller plans to rotate later via ``rotate_key()``.
 
 import operator
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from xagent_sdk._base import _json_body
@@ -97,6 +97,24 @@ def _agent_path(agent_id: int) -> str:
     return f"/v1/agents/{quote(str(operator.index(agent_id)), safe='')}"
 
 
+def _list_argument(
+    name: str, value: Sequence[Any] | None, entries: str
+) -> list[Any] | None:
+    """Copy a list argument of ``update()`` into a plain list for the body.
+
+    ``None`` stays ``None`` and is sent as ``null``. A ``str``, ``bytes``,
+    ``bytearray`` or mapping raises ``TypeError``: ``list()`` would split it
+    into characters, byte values or keys and send those as the entries.
+    """
+    if value is None:
+        return None
+    if isinstance(value, str | bytes | bytearray | Mapping):
+        raise TypeError(
+            f"{name} must be a list of {entries}, not {type(value).__name__}"
+        )
+    return list(value)
+
+
 class AgentsAPI:
     """The ``user_client.agents`` namespace."""
 
@@ -170,7 +188,7 @@ class AgentsAPI:
         prompt_context_fields: Sequence[Mapping[str, Any]] | _Unset = _UNSET,
         widget_enabled: bool | _Unset = _UNSET,
         allowed_domains: Sequence[str] | _Unset = _UNSET,
-        visibility: Literal["team", "admins"] | _Unset = _UNSET,
+        visibility: str | _Unset = _UNSET,
     ) -> AgentDetail:
         """``PATCH /v1/agents/{agent_id}`` -- change an agent's name,
         description, instructions, execution mode, model slots, suggested
@@ -223,13 +241,14 @@ class AgentsAPI:
         page offer visitors to click; the A2A agent card also shows the first
         five entries that are not blank. ``allowed_domains`` are the websites a
         browser may embed the chat widget from. Each of the two lists replaces
-        the stored one, and ``[]`` clears it. A single string raises
-        ``TypeError`` before any request, because it would otherwise be sent as
-        one entry per character. The server compares the list with the stored
-        one as ``get()`` returns it: each time the list holds an entry more often
-        than the stored list does, that extra entry is new and is checked; the
-        other entries are kept as they are and not checked, so the list
-        ``get()`` returns can be passed back unchanged. A new suggested prompt
+        the stored one, and ``[]`` clears it. A ``str``, ``bytes`` or
+        ``bytearray`` value, or a single mapping, raises ``TypeError`` before
+        any request, because it would otherwise be split into characters, byte
+        values or keys and sent as entries. The server compares the list with
+        the stored one as ``get()`` returns it: each time the list holds an
+        entry more often than the stored list does, that extra entry is new and
+        is checked; the other entries are kept as they are and not checked, so
+        the list ``get()`` returns can be passed back unchanged. A new suggested prompt
         must be 1-500 characters long and not only whitespace, and the list may
         have at most 20 entries unless it has no more entries than the stored
         list.
@@ -269,10 +288,12 @@ class AgentsAPI:
         separator. The list replaces the stored one, ``[]`` clears it, it has at
         most 32 entries, and no two entries have the same ``name``; other keys
         of an entry are ignored and not stored. Each entry is copied into the
-        request body as a plain ``dict``. The list is read when a task starts, a
-        new chat widget conversation included, and again when a later message to
-        a task sends ``prompt_context``; context a task already stored is not
-        checked again.
+        request body as a plain ``dict``. A ``str``, ``bytes`` or ``bytearray``
+        value or a single mapping in place of the list, or an entry that is not
+        a mapping, raises ``TypeError`` before any request. The list is read
+        when a task starts, a new chat widget conversation included, and again
+        when a later message to a task sends ``prompt_context``; context a task
+        already stored is not checked again.
 
         ``widget_enabled`` says whether the chat widget accepts visitors. The
         widget also needs the agent to be published (``publish()``): while it is
@@ -285,8 +306,8 @@ class AgentsAPI:
 
         ``visibility`` sets who in the agent's team can manage it: ``"team"``
         (every team member) or ``"admins"`` (only team admins). Only a team admin
-        can set it to ``"admins"`` or change it while it is ``"admins"``; for
-        anyone else the call raises ``AgentForbidden``. It applies only to team
+        can set it to ``"admins"``; anyone else who tries gets
+        ``AgentForbidden``. It applies only to team
         agents: on a personal agent (``team_id`` is ``None``), a value that
         differs from the stored one is refused. Once a team agent is
         ``"admins"``, team members who are not team admins, its creator
@@ -323,9 +344,12 @@ class AgentsAPI:
         fall back for you.
 
         Raises:
-            TypeError: ``agent_id`` is not an integer, ``models`` is
-                ``None``, or ``suggested_prompts`` or ``allowed_domains`` is a
-                single string; raised before any request is sent.
+            TypeError: ``agent_id`` is not an integer; ``models`` is
+                ``None``; ``suggested_prompts``, ``allowed_domains`` or
+                ``prompt_context_fields`` is a ``str``, ``bytes``,
+                ``bytearray`` or a single mapping instead of a list; or a
+                ``prompt_context_fields`` entry is not a mapping. Raised
+                before any request is sent.
             InvalidAPIKey: the key is missing, is not a personal key, or is
                 revoked (HTTP 401).
             AgentNotFound: the key holder cannot see this agent (HTTP 404).
@@ -377,8 +401,9 @@ class AgentsAPI:
                 Treat any other string as ``"unavailable"``. A slot whose
                 value did not change is never listed.
             AgentForbidden: you can manage the agent, but the change needs a team
-                admin (HTTP 403): today a ``visibility`` change, with
-                ``details["reason"]`` ``"team_admin_required"``. Nothing was
+                admin (HTTP 403), for example setting ``visibility`` to ``"admins"``
+                without being one, with ``details["reason"]``
+                ``"team_admin_required"``. Nothing was
                 changed. Treat any other ``reason`` string as a refusal too. The
                 server checks this last, so a request also refused for another
                 reason raises that error instead.
@@ -411,17 +436,21 @@ class AgentsAPI:
             ("suggested_prompts", suggested_prompts),
             ("allowed_domains", allowed_domains),
         ):
-            if entries is _UNSET:
-                continue
-            if isinstance(entries, str):
-                raise TypeError(f"{key} must be a list of strings, not a single string")
-            body[key] = None if entries is None else list(entries)
+            if entries is not _UNSET:
+                body[key] = _list_argument(key, entries, "strings")
         if prompt_context_fields is not _UNSET:
-            body["prompt_context_fields"] = (
-                None
-                if prompt_context_fields is None
-                else [dict(entry) for entry in prompt_context_fields]
+            fields = _list_argument(
+                "prompt_context_fields", prompt_context_fields, "mappings"
             )
+            if fields is not None:
+                for entry in fields:
+                    if not isinstance(entry, Mapping):
+                        raise TypeError(
+                            "each prompt_context_fields entry must be a mapping, "
+                            f"not {type(entry).__name__}"
+                        )
+                fields = [dict(entry) for entry in fields]
+            body["prompt_context_fields"] = fields
         resp = self._client._request("PATCH", path, json=body)
         return _parse_agent_write(_json_body(resp, "agent update"))
 
