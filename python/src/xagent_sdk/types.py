@@ -1209,7 +1209,9 @@ def _validate_write(adapter: TypeAdapter[T], data: Any, what: str) -> T:
     and ``mcp_servers.set_enabled()``, and ``mcp_servers.share()`` and
     ``unshare()`` (a repeat of ``unshare()`` can raise ``ConnectorNotFound``,
     which means it is done), and ``agents.update()``, which
-    declares the same values again; ``mcp_servers.create()`` is not (a
+    declares the same values again, and ``agents.publish()`` and
+    ``agents.unpublish()``, which return an agent already in that state as
+    it is and write nothing; ``mcp_servers.create()`` is not (a
     repeat gets ``ConnectorNameConflict``).
     ``agents.add_key()`` is not safe to resend: a second call adds another
     key.
@@ -1623,16 +1625,19 @@ def _parse_mcp_server_read(data: Any, what: str) -> McpServer:
     return _validate_read(_MCP_SERVER_ADAPTER, _require_mapping(data, what), what)
 
 
-def _parse_agent_write(data: Any) -> AgentDetail:
-    """Parse the body of ``PATCH /v1/agents/{agent_id}`` strictly.
+def _parse_agent_write(data: Any, what: str = "agent update") -> AgentDetail:
+    """Parse the body of ``PATCH /v1/agents/{agent_id}``,
+    ``POST /v1/agents/{agent_id}/publish`` or
+    ``POST /v1/agents/{agent_id}/unpublish`` strictly.
 
     Same shape and renames as ``_parse_agent_detail``, but the server has
     already accepted the change, so a body that does not match says so.
+    ``what`` names the call in the error message.
     """
     return _validate_write(
         _AGENT_DETAIL_ADAPTER,
-        _rename_agent_detail(data, "agent update"),
-        "agent update",
+        _rename_agent_detail(data, what),
+        what,
     )
 
 

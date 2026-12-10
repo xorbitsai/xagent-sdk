@@ -2,6 +2,8 @@
 
 ``agents.update()`` and ``agents.list_assignable_models()`` are registered here
 for the route and error-mapping checks and tested in ``test_agent_update.py``.
+``agents.publish()`` and ``agents.unpublish()`` are registered here and covered
+by the table-driven checks and the tests of their own below.
 
 Each block pins one invariant: how ``agent_id`` becomes a path, which
 arguments are refused before any request, how the wire fields map onto
@@ -56,12 +58,16 @@ def _json_response(body: Any) -> httpx.Response:
 _CALLS: dict[tuple[str, str], _Call] = {
     ("agents", "get"): lambda u: u.agents.get(7),
     ("agents", "update"): lambda u: u.agents.update(7, name="Renamed"),
+    ("agents", "publish"): lambda u: u.agents.publish(7),
+    ("agents", "unpublish"): lambda u: u.agents.unpublish(7),
     ("models", "list"): lambda u: u.models.list(),
     ("agents", "list_assignable_models"): lambda u: u.agents.list_assignable_models(7),
 }
 _FIXTURES = {
     ("agents", "get"): "agent_detail",
     ("agents", "update"): "agent_update",
+    ("agents", "publish"): "agent_publish",
+    ("agents", "unpublish"): "agent_unpublish",
     ("models", "list"): "model_list",
     ("agents", "list_assignable_models"): "agent_assignable_models",
 }
@@ -69,6 +75,8 @@ _FIXTURES = {
 _ROUTES: dict[tuple[str, str], tuple[str, bytes]] = {
     ("agents", "get"): ("GET", b"/v1/agents/7"),
     ("agents", "update"): ("PATCH", b"/v1/agents/7"),
+    ("agents", "publish"): ("POST", b"/v1/agents/7/publish"),
+    ("agents", "unpublish"): ("POST", b"/v1/agents/7/unpublish"),
     ("models", "list"): ("GET", b"/v1/models"),
     ("agents", "list_assignable_models"): (
         "GET",
@@ -222,13 +230,14 @@ class TestRoutes:
 
 
 class TestRequestArguments:
+    @pytest.mark.parametrize("method", ["get", "publish", "unpublish"])
     @pytest.mark.parametrize(
         "agent_id",
         [".", "..", "5/tools", "1", 1.0, None],
         ids=["dot", "dotdot", "slash", "digit-string", "float", "none"],
     )
     def test_non_integer_agent_id_is_refused_before_any_request(
-        self, agent_id: Any
+        self, method: str, agent_id: Any
     ) -> None:
         captured: list[httpx.Request] = []
 
@@ -237,7 +246,7 @@ class TestRequestArguments:
             return httpx.Response(200, json=response("agent_detail"))
 
         with _make_user(handler) as c, pytest.raises(TypeError):
-            c.agents.get(agent_id)
+            getattr(c.agents, method)(agent_id)
         assert captured == []
 
     def test_a_bool_agent_id_counts_as_an_integer(self) -> None:
@@ -301,6 +310,53 @@ class TestUnexpectedSuccessResponses:
 
 
 class TestAgentDetailParsing:
+    def test_publish_and_unpublish_parse_status_and_published_at(self) -> None:
+        with _make_user(
+            lambda req: httpx.Response(200, json=response("agent_publish"))
+        ) as c:
+            published = c.agents.publish(7)
+        assert isinstance(published, AgentDetail)
+        assert published.status == "published"
+        assert published.published_at == response("agent_publish")["published_at"]
+        with _make_user(
+            lambda req: httpx.Response(200, json=response("agent_unpublish"))
+        ) as c:
+            unpublished = c.agents.unpublish(7)
+        assert isinstance(unpublished, AgentDetail)
+        assert unpublished.status == "draft"
+        assert unpublished.published_at is None
+
+    @pytest.mark.parametrize(
+        ("method", "what"),
+        [("publish", "agent publication"), ("unpublish", "agent unpublication")],
+    )
+    @pytest.mark.parametrize("body", [{}, {"id": "seven"}])
+    def test_publish_and_unpublish_say_the_server_accepted_a_wrong_shaped_200(
+        self, method: str, what: str, body: Any
+    ) -> None:
+        with (
+            _make_user(lambda req: _json_response(body)) as c,
+            pytest.raises(MalformedResponse) as exc,
+        ):
+            getattr(c.agents, method)(7)
+        assert exc.value.http_status is None
+        assert exc.value.message.startswith(f"{what} response did not match")
+        assert exc.value.message.endswith("; the server accepted the request")
+
+    @pytest.mark.parametrize(
+        ("method", "what"),
+        [("publish", "agent publication"), ("unpublish", "agent unpublication")],
+    )
+    def test_publish_and_unpublish_name_themselves_for_a_non_object_200(
+        self, method: str, what: str
+    ) -> None:
+        with (
+            _make_user(lambda req: _json_response([])) as c,
+            pytest.raises(MalformedResponse) as exc,
+        ):
+            getattr(c.agents, method)(7)
+        assert exc.value.message == f"expected a JSON object for {what}, got list"
+
     @pytest.mark.parametrize(
         "body",
         [[], None, "x", 5, [response("agent_detail")]],
@@ -549,6 +605,14 @@ _ERROR_CASES: list[tuple[tuple[str, str], int, dict[str, Any], type[XAgentError]
     (("agents", "get"), 422, error_envelope("validation_422"), InvalidInput),
     (("agents", "get"), 500, error_envelope("internal_error"), InternalError),
     (("models", "list"), 500, error_envelope("internal_error"), InternalError),
+    (("agents", "publish"), 401, error_envelope("invalid_api_key"), InvalidAPIKey),
+    (("agents", "publish"), 404, error_envelope("agent_not_found"), AgentNotFound),
+    (("agents", "unpublish"), 401, error_envelope("invalid_api_key"), InvalidAPIKey),
+    (("agents", "unpublish"), 404, error_envelope("agent_not_found"), AgentNotFound),
+    (("agents", "publish"), 422, error_envelope("validation_422"), InvalidInput),
+    (("agents", "publish"), 500, error_envelope("internal_error"), InternalError),
+    (("agents", "unpublish"), 422, error_envelope("validation_422"), InvalidInput),
+    (("agents", "unpublish"), 500, error_envelope("internal_error"), InternalError),
 ]
 
 
@@ -566,7 +630,7 @@ class TestErrorMapping:
         expected: type[XAgentError],
     ) -> None:
         # Deleting a row of the table breaks this count.
-        assert len(_ERROR_CASES) == 6
+        assert len(_ERROR_CASES) == 14
         with (
             _make_user(lambda req: httpx.Response(status, json=body)) as c,
             pytest.raises(XAgentError) as exc,

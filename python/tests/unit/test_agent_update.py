@@ -271,6 +271,7 @@ class TestResult:
         ):
             c.agents.update(1, name="x")
         assert exc.value.http_status is None
+        assert exc.value.message.startswith("agent update response did not match")
         assert "the server accepted the request" in exc.value.message
 
     def test_get_does_not_claim_the_server_accepted_anything(self) -> None:
