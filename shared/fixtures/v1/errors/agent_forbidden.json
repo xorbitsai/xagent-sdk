@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "agent_forbidden",
+    "message": "Only a team admin can set visibility to admins or change the visibility of an admins-only agent.",
+    "details": {
+      "reason": "team_admin_required"
+    }
+  }
+}

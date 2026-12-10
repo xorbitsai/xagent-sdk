@@ -22,6 +22,7 @@ import pytest
 
 from xagent_sdk import (
     AgentDetail,
+    AgentForbidden,
     AgentNotFound,
     InternalError,
     InvalidAPIKey,
@@ -613,6 +614,7 @@ _ERROR_CASES: list[tuple[tuple[str, str], int, dict[str, Any], type[XAgentError]
     (("agents", "publish"), 500, error_envelope("internal_error"), InternalError),
     (("agents", "unpublish"), 422, error_envelope("validation_422"), InvalidInput),
     (("agents", "unpublish"), 500, error_envelope("internal_error"), InternalError),
+    (("agents", "update"), 403, error_envelope("agent_forbidden"), AgentForbidden),
 ]
 
 
@@ -630,7 +632,7 @@ class TestErrorMapping:
         expected: type[XAgentError],
     ) -> None:
         # Deleting a row of the table breaks this count.
-        assert len(_ERROR_CASES) == 14
+        assert len(_ERROR_CASES) == 15
         with (
             _make_user(lambda req: httpx.Response(status, json=body)) as c,
             pytest.raises(XAgentError) as exc,

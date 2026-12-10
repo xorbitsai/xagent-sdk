@@ -2,6 +2,7 @@ from xagent_sdk._events import TaskEventStream
 from xagent_sdk._version import __version__
 from xagent_sdk.agent_client import AgentClient
 from xagent_sdk.errors import (
+    AgentForbidden,
     AgentNotFound,
     AgentToolsUnconfigured,
     APIKeyNotFound,
@@ -88,6 +89,7 @@ __all__ = [
     "AgentConnectors",
     "AgentCreateResult",
     "AgentDetail",
+    "AgentForbidden",
     "AgentNotFound",
     "AgentSkillsUpdate",
     "AgentSummary",

@@ -97,6 +97,24 @@ def _agent_path(agent_id: int) -> str:
     return f"/v1/agents/{quote(str(operator.index(agent_id)), safe='')}"
 
 
+def _list_argument(
+    name: str, value: Sequence[Any] | None, entries: str
+) -> list[Any] | None:
+    """Copy a list argument of ``update()`` into a plain list for the body.
+
+    ``None`` stays ``None`` and is sent as ``null``. A ``str``, ``bytes``,
+    ``bytearray`` or mapping raises ``TypeError``: ``list()`` would split it
+    into characters, byte values or keys and send those as the entries.
+    """
+    if value is None:
+        return None
+    if isinstance(value, str | bytes | bytearray | Mapping):
+        raise TypeError(
+            f"{name} must be a list of {entries}, not {type(value).__name__}"
+        )
+    return list(value)
+
+
 class AgentsAPI:
     """The ``user_client.agents`` namespace."""
 
@@ -166,17 +184,25 @@ class AgentsAPI:
         instructions: str | _Unset = _UNSET,
         execution_mode: str | _Unset = _UNSET,
         models: Mapping[str, int | None] | _Unset = _UNSET,
+        suggested_prompts: Sequence[str] | _Unset = _UNSET,
+        prompt_context_fields: Sequence[Mapping[str, Any]] | _Unset = _UNSET,
+        widget_enabled: bool | _Unset = _UNSET,
+        allowed_domains: Sequence[str] | _Unset = _UNSET,
+        visibility: str | _Unset = _UNSET,
     ) -> AgentDetail:
         """``PATCH /v1/agents/{agent_id}`` -- change an agent's name,
-        description, instructions, execution mode or model slots.
+        description, instructions, execution mode, model slots, suggested
+        prompts, prompt context fields, chat widget switch, allowed domains or
+        visibility.
 
         Only the arguments you pass are sent; an argument you leave out keeps
         its stored value. Passing nothing sends ``{}``, changes nothing and
-        returns the current configuration. ``name``, ``description``,
-        ``instructions`` and ``execution_mode`` cannot be ``None``: the type
-        hints exclude it, and a ``None`` passed anyway is sent as ``null`` and
-        refused (HTTP 400); to empty ``description`` or ``instructions`` pass
-        ``""``. A value equal to the stored one changes nothing.
+        returns the current configuration. No argument other than ``models``
+        can be ``None``: the type hints exclude it, and a ``None`` passed anyway
+        is sent as ``null`` and refused (HTTP 400); ``models=None`` raises
+        ``TypeError`` before any request. To empty ``description`` or
+        ``instructions`` pass ``""``; to empty a list pass ``[]``. A value equal
+        to the stored one changes nothing.
 
         ``execution_mode`` is how a task of this agent works: ``"flash"``
         is a short path for simple tasks that can still call tools,
@@ -211,6 +237,87 @@ class AgentsAPI:
         slot values other than ``None`` or an integer from 1 to 2**31 - 1,
         which the server refuses with ``InvalidInput`` (HTTP 422).
 
+        ``suggested_prompts`` are the questions the chat widget and the share
+        page offer visitors to click; the A2A agent card also shows the first
+        five entries that are not blank. ``allowed_domains`` are the websites a
+        browser may embed the chat widget from. Each of the two lists replaces
+        the stored one, and ``[]`` clears it. A ``str``, ``bytes`` or
+        ``bytearray`` value, or a single mapping, raises ``TypeError`` before
+        any request, because it would otherwise be split into characters, byte
+        values or keys and sent as entries. The server compares the list with
+        the stored one as ``get()`` returns it: each time the list holds an
+        entry more often than the stored list does, that extra entry is new and
+        is checked; the other entries are kept as they are and not checked, so
+        the list ``get()`` returns can be passed back unchanged. A new suggested prompt
+        must be 1-500 characters long and not only whitespace, and the list may
+        have at most 20 entries unless it has no more entries than the stored
+        list.
+
+        A new ``allowed_domains`` entry, with whitespace at both ends removed and
+        in lower case, must be at most 253 characters and be ``"*"`` (any
+        website), a host name, or an IPv6 address in brackets written in
+        hexadecimal without a zone (``%`` suffix) and not IPv4-mapped, each with
+        an optional port from 1 to 65535 written without a leading zero: for
+        example ``"example.com"``, which also
+        allows its subdomains, ``"localhost:3000"`` or ``"[::1]:8080"``. Do not
+        write ``https://`` or a path. An entry without a port only matches a page
+        served on the default port of its scheme. A host whose
+        last label is all digits, or ``0x`` and hexadecimal digits, must be an
+        IPv4 address in canonical dotted form, such as ``"127.0.0.1"`` (not
+        ``"127.1"`` or ``"01.2.3.4"``), and an entry that is exactly ``"null"`` is
+        refused. A new entry is stored in that normalized form. The list may have at
+        most 100 entries unless it has no more entries than the stored list. An empty
+        list blocks embedding from any website, but does not stop every way of
+        opening the widget; to stop the widget completely, set
+        ``widget_enabled=False`` or ``unpublish()`` the agent. The list is checked
+        when a visitor starts a widget session, so removing a website does not
+        end a session that website already started; ``widget_enabled=False``
+        does.
+
+        ``prompt_context_fields`` declares the context fields a caller without a
+        signature may send with a task, each with its maximum length, and the
+        description of each field given to the agent; a caller with a signature
+        may send any field, and the descriptions apply to it too. Each entry is a
+        mapping with ``name`` (1-64 characters that start with an ASCII letter
+        or ``_`` and hold only ASCII letters, digits, ``_``, ``.`` and ``-``),
+        ``max_length`` (an integer from 1 to 1024) and an optional
+        ``description``. Leading and trailing whitespace is removed from
+        ``description``, and one that is then empty is stored as ``None``;
+        otherwise it may be at most 200 characters and must not contain a
+        backtick, a control or format character, or a line or paragraph
+        separator. The list replaces the stored one, ``[]`` clears it, it has at
+        most 32 entries, and no two entries have the same ``name``; other keys
+        of an entry are ignored and not stored. Each entry is copied into the
+        request body as a plain ``dict``. A ``str``, ``bytes`` or ``bytearray``
+        value or a single mapping in place of the list, or an entry that is not
+        a mapping, raises ``TypeError`` before any request. The list is read
+        when a task starts, a new chat widget conversation included, and again
+        when a later message to a task sends ``prompt_context``; context a task
+        already stored is not checked again.
+
+        ``widget_enabled`` says whether the chat widget accepts visitors. The
+        widget also needs the agent to be published (``publish()``): while it is
+        not, the widget refuses visitors whatever this value is. After ``False``
+        the widget refuses the next request a visitor makes; a reply already
+        being generated is not interrupted. The embed key stays as it is, so
+        after ``True`` is sent again the embed code already on a website works
+        again, and an agent without an embed key gets one when ``True`` is sent.
+        No method returns the embed key; copy the embed code from the web app.
+
+        ``visibility`` sets who in the agent's team can manage it: ``"team"``
+        (every team member) or ``"admins"`` (only team admins). Only a team admin
+        can set it to ``"admins"``; anyone else who tries gets
+        ``AgentForbidden``. It applies only to team
+        agents: on a personal agent (``team_id`` is ``None``), a value that
+        differs from the stored one is refused. Once a team agent is
+        ``"admins"``, team members who are not team admins, its creator
+        included, get ``AgentNotFound`` from ``get()`` and ``update()`` for it.
+        The SDK sends ``widget_enabled`` and ``visibility`` as given and does
+        not check them. A server that predates these arguments
+        (``suggested_prompts``, ``prompt_context_fields``, ``widget_enabled``,
+        ``allowed_domains`` and ``visibility``) answers HTTP 422 ``Extra inputs
+        are not permitted``.
+
         The new values apply to tasks started after the call returns. A task
         that is already running can keep using the previous values for a
         while: the server keeps the agent's settings cached per task, and how
@@ -237,8 +344,12 @@ class AgentsAPI:
         fall back for you.
 
         Raises:
-            TypeError: ``agent_id`` is not an integer, or ``models`` is
-                ``None``; raised before any request is sent.
+            TypeError: ``agent_id`` is not an integer; ``models`` is
+                ``None``; ``suggested_prompts``, ``allowed_domains`` or
+                ``prompt_context_fields`` is a ``str``, ``bytes``,
+                ``bytearray`` or a single mapping instead of a list; or a
+                ``prompt_context_fields`` entry is not a mapping. Raised
+                before any request is sent.
             InvalidAPIKey: the key is missing, is not a personal key, or is
                 revoked (HTTP 401).
             AgentNotFound: the key holder cannot see this agent (HTTP 404).
@@ -254,15 +365,22 @@ class AgentsAPI:
                 character, a ``description`` or ``instructions`` over
                 1000000 characters, a model id that is zero,
                 negative, a ``bool`` or over 2**31 - 1, an unknown slot name,
-                a value the server cannot read as the expected type), or
-                ``agent_id`` is out of range.
+                a value the server cannot read as the expected type, a
+                ``suggested_prompts`` or ``allowed_domains`` list over 1000
+                entries or with an entry over 10000 characters, a
+                ``prompt_context_fields`` list that breaks the rules above, a
+                ``widget_enabled`` that is not a bool, a ``visibility`` other
+                than ``"team"`` or ``"admins"``), or ``agent_id`` is out of
+                range.
 
-                HTTP 400: ``name``, ``description``, ``instructions`` or
-                ``execution_mode`` is ``None``; ``name`` is already used by
-                another agent; or ``description`` is longer than 10000
-                characters (up to 1000000) and also longer than the value
-                stored now (a stored value that is already longer can be kept
-                or shortened). ``instructions`` has no such limit; only the
+                HTTP 400: any argument other than ``models`` is ``None``;
+                ``name`` is already used by another agent; ``description`` is
+                longer than 10000 characters (up to 1000000) and also longer
+                than the value stored now (a stored value that is already
+                longer can be kept or shortened); a new suggested prompt or
+                ``allowed_domains`` entry breaks the rules above, either list
+                grows past its limit, or ``visibility`` is changed on a
+                personal agent. ``instructions`` has no such limit; only the
                 1000000-character bound applies to it. A request refused for one
                 of these is not checked for its model slots.
             ModelNotAssignable: a model slot cannot take the requested model
@@ -282,6 +400,13 @@ class AgentsAPI:
 
                 Treat any other string as ``"unavailable"``. A slot whose
                 value did not change is never listed.
+            AgentForbidden: you can manage the agent, but the change needs a team
+                admin (HTTP 403), for example setting ``visibility`` to ``"admins"``
+                without being one, with ``details["reason"]``
+                ``"team_admin_required"``. Nothing was
+                changed. Treat any other ``reason`` string as a refusal too. The
+                server checks this last, so a request also refused for another
+                reason raises that error instead.
             InternalError: a server error (HTTP 500); a response without the
                 V1 error envelope, carrying its own status. The change may
                 or may not have been stored; call ``get()`` to see.
@@ -300,11 +425,32 @@ class AgentsAPI:
             ("description", description),
             ("instructions", instructions),
             ("execution_mode", execution_mode),
+            ("widget_enabled", widget_enabled),
+            ("visibility", visibility),
         ):
             if value is not _UNSET:
                 body[key] = value
         if models is not _UNSET:
             body["models"] = dict(models)
+        for key, entries in (
+            ("suggested_prompts", suggested_prompts),
+            ("allowed_domains", allowed_domains),
+        ):
+            if entries is not _UNSET:
+                body[key] = _list_argument(key, entries, "strings")
+        if prompt_context_fields is not _UNSET:
+            fields = _list_argument(
+                "prompt_context_fields", prompt_context_fields, "mappings"
+            )
+            if fields is not None:
+                for entry in fields:
+                    if not isinstance(entry, Mapping):
+                        raise TypeError(
+                            "each prompt_context_fields entry must be a mapping, "
+                            f"not {type(entry).__name__}"
+                        )
+                fields = [dict(entry) for entry in fields]
+            body["prompt_context_fields"] = fields
         resp = self._client._request("PATCH", path, json=body)
         return _parse_agent_write(_json_body(resp, "agent update"))
 
