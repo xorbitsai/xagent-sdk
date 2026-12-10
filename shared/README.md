@@ -44,9 +44,11 @@ row below.
 | `skill_write.json` | `POST /v1/skills`, `POST /v1/skills/upload` or `PUT /v1/skills/{name}` (200) | Skill summary (`name / description / when_to_use / tags / source`) with `source=personal`; a repeat of the same create or upload also answers 200 |
 | `skill_delete.json` | `DELETE /v1/skills/{name}` (200) | `{"name": ...}` confirmation |
 | `mcp_servers_list.json` | `GET /v1/mcp-servers` (200) | Bare JSON array: the key holder's own connectors first (a switched-off one, an OAuth one with `authorization`, one with masked header and `bearer_token`), then one visible only through the team (`access=team`, `enabled` and `user_env` null) |
-| `mcp_server_detail.json` | `GET /v1/mcp-servers/{id}` (200) | One connector; every one of the 25 fields is present, secret values read `********` |
+| `mcp_server_detail.json` | `GET /v1/mcp-servers/{id}` (200) | One connector; every one of the 26 fields is present, secret values read `********` |
 | `mcp_server_tools.json` | `GET /v1/mcp-servers/{id}/tools` (200) | The connector's `id`, two `tools` (`name`, `mcp_name`, `description`) and an empty `failures` list |
-| `mcp_server_write.json` | `POST /v1/mcp-servers`, `PATCH /v1/mcp-servers/{id}` or `PUT /v1/mcp-servers/{id}/enabled` (200) | One connector, all 25 fields, in the shape `GET` returns (a bearer-authenticated connector with masked header and `bearer_token`) |
+| `mcp_server_write.json` | `POST /v1/mcp-servers`, `PATCH /v1/mcp-servers/{id}` or `PUT /v1/mcp-servers/{id}/enabled` (200) | One connector, all 26 fields, in the shape `GET` returns (a bearer-authenticated connector with masked header and `bearer_token`) |
+| `mcp_server_share.json` | `POST /v1/mcp-servers/{id}/share` (200) | One connector in the `GET` shape, with `shared_with_team` true |
+| `mcp_server_unshare.json` | `POST /v1/mcp-servers/{id}/unshare` (200) | `{"id": ..., "connector_deleted": false}` |
 | `mcp_server_delete.json` | `DELETE /v1/mcp-servers/{id}` (200) | `{"id": ...}` confirmation |
 | `create_task.json` | `POST /v1/chat/tasks` (202) | Older-server shape: initial `status=pending`, no `dispatch_class` |
 | `create_task_dispatch_class.json` | `POST /v1/chat/tasks` (202) | Current queued-server shape: `status=pending`, carries `run_id`, `state_version`, `control_state` and `dispatch_class` |
@@ -126,8 +128,10 @@ Stable backend codes using the V1 envelope shape:
 | `connector_tools_unavailable.json` | 502 | V1 envelope with `details.reason` and `details.failures` (raised by `UserClient.mcp_servers.list_tools()` when no tools were loaded) |
 | `mcp_oauth_authorization_failed.json` | 409 | V1 envelope with `details.reason` (raised by `UserClient.mcp_servers.list_tools()`; authorization can only be completed in the web app) |
 | `connector_name_conflict.json` | 409 | V1 envelope with `details.connector_id` (raised by `UserClient.mcp_servers.create()` and `update()`; `connector_id` is present only when the name is taken by one of the key holder's own connectors) |
-| `connector_forbidden.json` | 403 | V1 envelope with `details.reason` (`team_shared` here; raised by `UserClient.mcp_servers.update()`, `delete()` and `set_enabled()`) |
-| `connector_not_editable.json` | 409 | V1 envelope with `details.reason` (`catalog` here; raised by `UserClient.mcp_servers.update()` and `delete()`) |
+| `connector_forbidden.json` | 403 | V1 envelope with `details.reason` (`team_shared` here; raised by `UserClient.mcp_servers.update()`, `delete()`, `set_enabled()`, `share()` and `unshare()`) |
+| `connector_not_editable.json` | 409 | V1 envelope with `details.reason` (`catalog` here; raised by `UserClient.mcp_servers.update()`, `delete()` and `share()`) |
+| `connector_in_use.json` | 409 | V1 envelope with `details.reason` and `details.agents`, a list of `{id, name}` (raised by `UserClient.mcp_servers.unshare()`; the list can be empty). Built by hand from the server's response, not captured |
+| `connector_would_be_deleted.json` | 409 | V1 envelope without `details` (raised by `UserClient.mcp_servers.unshare()` when `allow_delete` is false and nothing else references the connector). Built by hand from the server's response, not captured |
 | `connector_not_shared.json` | 400 | V1 envelope with `details.connectors`, a list of `{name, reason}` (raised by `UserClient.agents.replace_connectors()` for a team agent). Built by hand, not captured: it is the `each_connector_gets_a_reason` case of the server's `tests/web/api/v1/test_agent_connectors.py` (names `x` and `y`, message from its `_refusal(...)` helper), because a local backend has no team validator to produce it |
 | `agent_tools_unconfigured.json` | 409 | V1 envelope (raised by `UserClient.agents.replace_connectors()` for an agent that uses the default tool set). Built by hand, not captured: the message is the server's default for this code in `src/xagent/web/api/v1/errors.py` |
 

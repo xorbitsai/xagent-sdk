@@ -21,10 +21,12 @@ from xagent_sdk._base import _json_body
 from xagent_sdk.types import (
     McpServer,
     McpServerTools,
+    McpServerUnshareResult,
     _parse_mcp_server_delete,
     _parse_mcp_server_list,
     _parse_mcp_server_read,
     _parse_mcp_server_tools,
+    _parse_mcp_server_unshare,
     _parse_mcp_server_write,
 )
 
@@ -66,7 +68,9 @@ class McpServersAPI:
     shares with them; ``list_tools()`` lists the tools of one of them. A
     team connector is read-only for the holder; its ``access`` is ``"team"``.
     ``create()``, ``update()``, ``delete()`` and ``set_enabled()`` change the
-    holder's own connectors.
+    holder's own connectors. ``share()`` and ``unshare()`` start and stop
+    sharing a connector with the holder's team; only a deployment that
+    supports team sharing has them.
 
     A connector that does not exist and one the holder cannot see both
     raise ``ConnectorNotFound``. A 404 or 405 without the V1 error envelope
@@ -434,3 +438,114 @@ class McpServersAPI:
         return _parse_mcp_server_write(
             _json_body(resp, "connector switch"), "connector switch"
         )
+
+    def share(self, server_id: int) -> McpServer:
+        """``POST /v1/mcp-servers/{server_id}/share`` -- share a connector with a team.
+
+        Sends no request body and returns the connector, with
+        ``shared_with_team`` True. Idempotent: a connector the team already
+        shares is returned unchanged, whoever calls. Only the connector's
+        creator can share it; a platform app connection
+        (``kind == "catalog"``) cannot be shared through the API.
+
+        After sharing, team agents use the credentials the creator
+        configured. Sharing a connector that holds a static key lets everyone
+        who can run those team agents use that key indirectly, including end
+        users of agents exposed through public channels. For an
+        ``mcp_oauth`` connector shared by a member who is not a team admin,
+        other members cannot authorize it themselves. Deleting your own
+        connector later does not stop the team using it. Only a team admin
+        can stop sharing it; to stop your credentials being used now,
+        replace them (``update()`` works for a custom ``streamable_http`` or
+        ``sse`` connector; otherwise use the web app).
+
+        Raises:
+            TypeError: ``server_id`` is not an integer; raised before any
+                request is sent.
+            ConnectorNotFound: the key holder cannot see a connector with
+                this id.
+            ConnectorForbidden: the server may return it when the holder is
+                not allowed to share this connector, or when you are not on
+                a team (``details["reason"] == "not_permitted"``).
+            ConnectorNotEditable: the connector is a platform app connection
+                (``details["reason"] == "catalog"``).
+            InvalidAPIKey: the key is not accepted by the connector endpoints.
+            InvalidInput: the request was rejected as invalid.
+            InternalError: the server has no such route: ``http_status`` is
+                404 or 405 and the body has no V1 error envelope (the
+                open-source server, or an older one).
+            MalformedResponse: the response status is not 200, the body is
+                not JSON, or it is not a connector object. The share may
+                already have taken effect; calling again is safe.
+        """
+        path = _server_path(server_id) + "/share"
+        resp = self._client._request("POST", path)
+        return _parse_mcp_server_write(
+            _json_body(resp, "connector share"), "connector share"
+        )
+
+    def unshare(
+        self, server_id: int, *, allow_delete: bool = False
+    ) -> McpServerUnshareResult:
+        """``POST /v1/mcp-servers/{server_id}/unshare`` -- stop sharing with the team.
+
+        Only a team admin can stop sharing. If the team does not share the
+        connector, returns ``connector_deleted=False`` without a change.
+        Stopping the share removes the team's link, the team's shared
+        credentials, and the OAuth authorizations members obtained through
+        the team; this only deletes platform records and does not revoke
+        tokens at the OAuth provider.
+
+        A team agent that names the connector blocks the unshare
+        (``ConnectorInUse``); agents selecting all MCP servers or all tools
+        do not block it and simply stop getting the connector from the team
+        (a user who still has their own link, such as its creator, keeps
+        loading it when running as themselves).
+
+        When nothing else references the connector, unsharing deletes its
+        definition. That needs ``allow_delete=True``; otherwise the server
+        answers ``ConnectorWouldBeDeleted`` and nothing changes. With
+        ``allow_delete=True`` the deletion is permanent and also removes the
+        connector's OAuth client registration, every OAuth authorization and
+        flow state any identity (including end users of public channels)
+        obtained through it, and other records that reference it;
+        references to it elsewhere are cleared; tokens already issued are
+        not revoked at the provider.
+
+        ``allow_delete`` is always sent, as ``{"allow_delete": true}`` or
+        ``{"allow_delete": false}``.
+
+        Retry: a caller who still sees the connector through their own link
+        gets ``connector_deleted=False`` on a repeat; an admin who saw it
+        only through the team gets ``ConnectorNotFound``, which means the
+        unshare is done.
+
+        Raises:
+            TypeError: ``server_id`` is not an integer, or ``allow_delete``
+                is not a bool; raised before any request is sent.
+            ConnectorNotFound: the key holder cannot see a connector with
+                this id.
+            ConnectorForbidden: the caller is not a team admin
+                (``details["reason"] == "not_permitted"``).
+            ConnectorInUse: a team agent names the connector; see
+                ``agents`` on the exception.
+            ConnectorWouldBeDeleted: nothing else references the connector
+                and ``allow_delete`` is False.
+            TemporarilyUnavailable: the caller's team changed during the
+                request; retry.
+            InvalidAPIKey: the key is not accepted by the connector endpoints.
+            InvalidInput: the request was rejected as invalid.
+            InternalError: the server has no such route: ``http_status`` is
+                404 or 405 and the body has no V1 error envelope (the
+                open-source server, or an older one).
+            MalformedResponse: the response status is not 200, the body is
+                not JSON, or it is not ``{"id", "connector_deleted"}``. The
+                unshare may have been committed.
+        """
+        path = _server_path(server_id) + "/unshare"
+        if not isinstance(allow_delete, bool):
+            raise TypeError(
+                f"allow_delete must be a bool, got {type(allow_delete).__name__}"
+            )
+        resp = self._client._request("POST", path, json={"allow_delete": allow_delete})
+        return _parse_mcp_server_unshare(_json_body(resp, "connector unshare"))

@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "connector_would_be_deleted",
+    "message": "Stopping the share would delete the connector, since nothing else references it. Send allow_delete: true to delete it."
+  }
+}

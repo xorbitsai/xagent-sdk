@@ -220,6 +220,57 @@ class ConnectorForbidden(XAgentError):
     """
 
 
+class ConnectorInUse(XAgentError):
+    """HTTP 409, code ``connector_in_use``.
+
+    The server may return it from ``UserClient.mcp_servers.unshare()``:
+    some team agent names this connector in its tool selection, so the team
+    cannot stop sharing it yet. Remove the connector from those agents (for
+    example with ``agents.replace_connectors()``) and retry. Nothing was
+    changed.
+
+    ``agents`` is a list of ``{"id": int, "name": str}`` objects, copied
+    from ``details["agents"]``; it is ``[]`` when ``details`` is missing or
+    has another shape. It can also be empty when the selection changed
+    during the request; retry then.
+    """
+
+    agents: list[dict[str, Any]]
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        http_status: int | None = None,
+        *,
+        details: dict[str, Any] | None = None,
+        retry_after: int | None = None,
+    ) -> None:
+        super().__init__(
+            code,
+            message,
+            http_status,
+            details=details,
+            retry_after=retry_after,
+        )
+        agents = details.get("agents") if isinstance(details, dict) else None
+        self.agents = (
+            [dict(a) for a in agents if isinstance(a, dict)]
+            if isinstance(agents, list)
+            else []
+        )
+
+
+class ConnectorWouldBeDeleted(XAgentError):
+    """HTTP 409, code ``connector_would_be_deleted``.
+
+    The server may return it from ``UserClient.mcp_servers.unshare()``:
+    nothing else references the connector, so stopping the share would
+    delete it. Nothing was changed. Call again with ``allow_delete=True`` to
+    delete it.
+    """
+
+
 class ConnectorNotShared(XAgentError):
     """HTTP 400, code ``connector_not_shared``.
 
@@ -738,6 +789,8 @@ _CODE_MAP: dict[str, type[XAgentError]] = {
     "connector_not_editable": ConnectorNotEditable,
     "connector_forbidden": ConnectorForbidden,
     "connector_not_shared": ConnectorNotShared,
+    "connector_in_use": ConnectorInUse,
+    "connector_would_be_deleted": ConnectorWouldBeDeleted,
     "model_not_assignable": ModelNotAssignable,
     "agent_tools_unconfigured": AgentToolsUnconfigured,
 }

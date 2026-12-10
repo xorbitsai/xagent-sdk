@@ -18,11 +18,13 @@ from xagent_sdk import (
     AgentToolsUnconfigured,
     APIKeyNotFound,
     ConnectorForbidden,
+    ConnectorInUse,
     ConnectorNameConflict,
     ConnectorNotEditable,
     ConnectorNotShared,
     ConnectorToolsUnavailable,
     ConnectorUnavailable,
+    ConnectorWouldBeDeleted,
     InteractionNotResumable,
     InteractionResponseRequired,
     InternalError,
@@ -248,6 +250,8 @@ class TestFromResponseStableCodes:
             (409, "connector_not_editable", ConnectorNotEditable),
             (403, "connector_forbidden", ConnectorForbidden),
             (400, "connector_not_shared", ConnectorNotShared),
+            (409, "connector_in_use", ConnectorInUse),
+            (409, "connector_would_be_deleted", ConnectorWouldBeDeleted),
             (400, "model_not_assignable", ModelNotAssignable),
             (409, "agent_tools_unconfigured", AgentToolsUnconfigured),
         ],
@@ -265,6 +269,30 @@ class TestFromResponseStableCodes:
         expected_code = "invalid_input" if name == "validation_422" else name
         assert err.code == expected_code
         assert err.http_status == status
+
+
+class TestConnectorInUseAgents:
+    @pytest.mark.parametrize(
+        "details",
+        [None, "x", ["a"], {}, {"agents": None}, {"agents": 3}, {"agents": "x"}],
+    )
+    def test_construction_never_raises_on_odd_details(self, details: object) -> None:
+        err = ConnectorInUse(
+            "connector_in_use",
+            "m",
+            409,
+            details=details,  # type: ignore[arg-type]
+        )
+        assert err.agents == []
+
+    def test_agents_are_copied_from_details(self) -> None:
+        agents = [{"id": 1, "name": "a"}]
+        err = ConnectorInUse(
+            "connector_in_use", "m", 409, details={"agents": agents}, retry_after=2
+        )
+        assert err.agents == agents
+        assert err.agents is not agents
+        assert err.retry_after == 2
 
 
 class TestCodeMapFixtures:

@@ -37,6 +37,7 @@ EXPECTED_SURFACE: set[str] = {
     "McpServer",
     "McpServerAuthorization",
     "McpServerTools",
+    "McpServerUnshareResult",
     "McpTool",
     "McpToolLoadFailure",
     # Runtime dataclasses
@@ -79,6 +80,8 @@ EXPECTED_SURFACE: set[str] = {
     "ConnectorNameConflict",
     "ConnectorNotEditable",
     "ConnectorForbidden",
+    "ConnectorInUse",
+    "ConnectorWouldBeDeleted",
     "ConnectorNotShared",
     "ModelNotAssignable",
     "AgentToolsUnconfigured",
