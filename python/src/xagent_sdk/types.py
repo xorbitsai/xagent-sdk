@@ -413,7 +413,9 @@ class McpServer:
 
     The fields mirror the server's response one to one; every field is
     always present in a response, so a missing one is reported as
-    ``MalformedResponse``.
+    ``MalformedResponse``. The one exception is ``shared_with_team``: only a
+    server older than this field does not send it, and it is then None; a
+    server without teams sends false.
 
     Fields with a fixed set of values -- ``transport``, ``access``,
     ``kind`` -- are plain ``str``; the server may add values, which are
@@ -435,6 +437,9 @@ class McpServer:
     ``authorization`` is None unless the connector uses OAuth (see
     ``McpServerAuthorization``). ``created_at`` and ``updated_at`` are the
     server's strings, passed through unchanged.
+
+    ``shared_with_team`` says whether the key holder's team shares this
+    connector; it is always true when ``access`` is ``"team"``.
     """
 
     id: int
@@ -462,6 +467,22 @@ class McpServer:
     authorization: McpServerAuthorization | None
     created_at: str | None
     updated_at: str | None
+    shared_with_team: bool | None = None
+
+
+@dataclass(frozen=True)
+class McpServerUnshareResult:
+    """The answer of ``UserClient.mcp_servers.unshare()``.
+
+    ``id`` is the connector's id. ``connector_deleted`` is True when the
+    unshare also deleted the connector's definition, which happens only when
+    nothing else referenced it and the caller passed ``allow_delete=True``;
+    it is False when the connector still exists (including when the team did
+    not share it to begin with).
+    """
+
+    id: int
+    connector_deleted: bool
 
 
 @dataclass(frozen=True)
@@ -1149,6 +1170,7 @@ _MCP_SERVER_ADAPTER = TypeAdapter(McpServer)
 _MCP_SERVER_LIST_ADAPTER = TypeAdapter(list[McpServer])
 _MCP_SERVER_TOOLS_ADAPTER = TypeAdapter(McpServerTools)
 _MCP_SERVER_DELETED_ADAPTER = TypeAdapter(_McpServerDeleted)
+_MCP_SERVER_UNSHARE_ADAPTER = TypeAdapter(McpServerUnshareResult)
 
 
 def _require_mapping(data: Any, what: str) -> dict[str, Any]:
@@ -1184,7 +1206,9 @@ def _validate_write(adapter: TypeAdapter[T], data: Any, what: str) -> T:
     ``skills.upload()`` and ``skills.update()`` are idempotent replays and
     safe to resend, and so are ``agents.revoke_key()``, which reports an
     already revoked key with ``revoked=False``, and ``mcp_servers.update()``
-    and ``mcp_servers.set_enabled()``, and ``agents.update()``, which
+    and ``mcp_servers.set_enabled()``, and ``mcp_servers.share()`` and
+    ``unshare()`` (a repeat of ``unshare()`` can raise ``ConnectorNotFound``,
+    which means it is done), and ``agents.update()``, which
     declares the same values again; ``mcp_servers.create()`` is not (a
     repeat gets ``ConnectorNameConflict``).
     ``agents.add_key()`` is not safe to resend: a second call adds another
@@ -1624,6 +1648,15 @@ def _parse_mcp_server_delete(data: Any) -> None:
     be reported as a completed delete.
     """
     _validate_write(_MCP_SERVER_DELETED_ADAPTER, data, "connector deletion")
+
+
+def _parse_mcp_server_unshare(data: Any) -> McpServerUnshareResult:
+    """Parse ``{"id": int, "connector_deleted": bool}`` strictly.
+
+    Both fields are required: the server has already acted, so a body
+    without them is reported rather than read as "nothing was deleted".
+    """
+    return _validate_write(_MCP_SERVER_UNSHARE_ADAPTER, data, "connector unshare")
 
 
 def _parse_mcp_server_tools(data: Any) -> McpServerTools:

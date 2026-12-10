@@ -44,9 +44,11 @@ row below.
 | `skill_write.json` | `POST /v1/skills`, `POST /v1/skills/upload` or `PUT /v1/skills/{name}` (200) | Skill summary (`name / description / when_to_use / tags / source`) with `source=personal`; a repeat of the same create or upload also answers 200 |
 | `skill_delete.json` | `DELETE /v1/skills/{name}` (200) | `{"name": ...}` confirmation |
 | `mcp_servers_list.json` | `GET /v1/mcp-servers` (200) | Bare JSON array: the key holder's own connectors first (a switched-off one, an OAuth one with `authorization`, one with masked header and `bearer_token`), then one visible only through the team (`access=team`, `enabled` and `user_env` null) |
-| `mcp_server_detail.json` | `GET /v1/mcp-servers/{id}` (200) | One connector; every one of the 25 fields is present, secret values read `********` |
+| `mcp_server_detail.json` | `GET /v1/mcp-servers/{id}` (200) | One connector; every one of the 26 fields is present, secret values read `********` |
 | `mcp_server_tools.json` | `GET /v1/mcp-servers/{id}/tools` (200) | The connector's `id`, two `tools` (`name`, `mcp_name`, `description`) and an empty `failures` list |
-| `mcp_server_write.json` | `POST /v1/mcp-servers`, `PATCH /v1/mcp-servers/{id}` or `PUT /v1/mcp-servers/{id}/enabled` (200) | One connector, all 25 fields, in the shape `GET` returns (a bearer-authenticated connector with masked header and `bearer_token`) |
+| `mcp_server_write.json` | `POST /v1/mcp-servers`, `PATCH /v1/mcp-servers/{id}` or `PUT /v1/mcp-servers/{id}/enabled` (200) | One connector, all 26 fields, in the shape `GET` returns (a bearer-authenticated connector with masked header and `bearer_token`) |
+| `mcp_server_share.json` | `POST /v1/mcp-servers/{id}/share` (200) | One connector in the `GET` shape, with `shared_with_team` true |
+| `mcp_server_unshare.json` | `POST /v1/mcp-servers/{id}/unshare` (200) | `{"id": ..., "connector_deleted": false}` |
 | `mcp_server_delete.json` | `DELETE /v1/mcp-servers/{id}` (200) | `{"id": ...}` confirmation |
 | `create_task.json` | `POST /v1/chat/tasks` (202) | Older-server shape: initial `status=pending`, no `dispatch_class` |
 | `create_task_dispatch_class.json` | `POST /v1/chat/tasks` (202) | Current queued-server shape: `status=pending`, carries `run_id`, `state_version`, `control_state` and `dispatch_class` |
@@ -114,7 +116,7 @@ Stable backend codes using the V1 envelope shape:
 | `interaction_response_required.json` | 409 | V1 envelope (raised by `append()` on a `WAITING_FOR_USER` task; use `reply()` instead) |
 | `no_pending_interaction.json` | 409 | V1 envelope (raised by `reply()` when the task is not `WAITING_FOR_USER`) |
 | `interaction_not_resumable.json` | 409 | V1 envelope (raised by `reply()` when the task's execution state could not be restored; do not retry) |
-| `temporarily_unavailable.json` | 503 | V1 envelope (raised by `reply()` on a transient read failure; safe to retry) |
+| `temporarily_unavailable.json` | 503 | V1 envelope (raised by `reply()` on a transient read failure; safe to retry). `UserClient.mcp_servers.unshare()` also gets this code, with its own message and no `details`, when the caller's team changed during the call; nothing was written, so it can be retried |
 | `api_key_not_found.json` | 404 | V1 envelope (raised by `agents.revoke_key()` when the agent has no key with that id) |
 | `model_not_assignable.json` | 400 | V1 envelope with `details.models`, a list of `{slot, id, reason}` plus `owner_user_id` for `owner_cannot_use` (raised by `UserClient.agents.update()` when a model slot cannot take the requested model): one `owner_cannot_use` entry and one `not_llm` entry; the request also sent the stored `visual` value, which is not listed. Captured from a local backend (xorbitsai/xagent main at the commit that merged #3944) |
 | `invalid_input_null_field.json` | 400 | V1 envelope (`invalid_input`) with no `details`; the server's answer to a `null` for `name`, `description`, `instructions` or `models` in `agents.update()`'s request body. The SDK sends such a `null` only when a caller passes `None` for `name`, `description` or `instructions` against the type hints; `models=None` raises `TypeError` before any request. Captured from a local backend |
@@ -126,8 +128,11 @@ Stable backend codes using the V1 envelope shape:
 | `connector_tools_unavailable.json` | 502 | V1 envelope with `details.reason` and `details.failures` (raised by `UserClient.mcp_servers.list_tools()` when no tools were loaded) |
 | `mcp_oauth_authorization_failed.json` | 409 | V1 envelope with `details.reason` (raised by `UserClient.mcp_servers.list_tools()`; authorization can only be completed in the web app) |
 | `connector_name_conflict.json` | 409 | V1 envelope with `details.connector_id` (raised by `UserClient.mcp_servers.create()` and `update()`; `connector_id` is present only when the name is taken by one of the key holder's own connectors) |
-| `connector_forbidden.json` | 403 | V1 envelope with `details.reason` (`team_shared` here; raised by `UserClient.mcp_servers.update()`, `delete()` and `set_enabled()`) |
-| `connector_not_editable.json` | 409 | V1 envelope with `details.reason` (`catalog` here; raised by `UserClient.mcp_servers.update()` and `delete()`) |
+| `connector_forbidden.json` | 403 | V1 envelope with `details.reason` (`team_shared` here; raised with this reason by `UserClient.mcp_servers.update()`, `delete()` and `set_enabled()`) |
+| `connector_forbidden_not_permitted.json` | 403 | V1 envelope with `details.reason` (`not_permitted` here; raised by `UserClient.mcp_servers.share()` and `unshare()`). Built by hand, not captured: the message is the server's default for this code in `src/xagent/web/api/v1/errors.py`, which `share()` gets; `unshare()` gets the same code and `details` with a longer message saying that only a team admin can stop sharing |
+| `connector_not_editable.json` | 409 | V1 envelope with `details.reason` (`catalog` here; raised by `UserClient.mcp_servers.update()`, `delete()` and `share()`) |
+| `connector_in_use.json` | 409 | V1 envelope with `details.reason` and `details.agents`, a list of `{id, name}` (raised by `UserClient.mcp_servers.unshare()`; the list can be empty). Built by hand from the server's response, not captured |
+| `connector_would_be_deleted.json` | 409 | V1 envelope without `details` (raised by `UserClient.mcp_servers.unshare()` when `allow_delete` is false and nothing else references the connector). Built by hand from the server's response, not captured |
 | `connector_not_shared.json` | 400 | V1 envelope with `details.connectors`, a list of `{name, reason}` (raised by `UserClient.agents.replace_connectors()` for a team agent). Built by hand, not captured: it is the `each_connector_gets_a_reason` case of the server's `tests/web/api/v1/test_agent_connectors.py` (names `x` and `y`, message from its `_refusal(...)` helper), because a local backend has no team validator to produce it |
 | `agent_tools_unconfigured.json` | 409 | V1 envelope (raised by `UserClient.agents.replace_connectors()` for an agent that uses the default tool set). Built by hand, not captured: the message is the server's default for this code in `src/xagent/web/api/v1/errors.py` |
 

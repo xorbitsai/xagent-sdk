@@ -24,7 +24,8 @@
     "connected_account": null,
     "authorization": null,
     "created_at": "2026-11-13T06:33:40",
-    "updated_at": "2026-11-13T06:33:40"
+    "updated_at": "2026-11-13T06:33:40",
+    "shared_with_team": false
   },
   {
     "id": 2,
@@ -57,7 +58,8 @@
       "message": "Authorization can only be completed in the xagent web app, not with an API key. Open Connectors and select this connector; if it offers Connect, choose it, otherwise ask the connector's owner."
     },
     "created_at": "2026-11-13T06:33:40",
-    "updated_at": "2026-11-13T06:33:40"
+    "updated_at": "2026-11-13T06:33:40",
+    "shared_with_team": false
   },
   {
     "id": 1,
@@ -89,7 +91,8 @@
     "connected_account": null,
     "authorization": null,
     "created_at": "2026-11-13T06:33:40",
-    "updated_at": "2026-11-13T06:33:40"
+    "updated_at": "2026-11-13T06:33:40",
+    "shared_with_team": false
   },
   {
     "id": 4,
@@ -118,6 +121,7 @@
     "connected_account": null,
     "authorization": null,
     "created_at": "2026-11-13T06:33:40",
-    "updated_at": "2026-11-13T06:33:40"
+    "updated_at": "2026-11-13T06:33:40",
+    "shared_with_team": true
   }
 ]

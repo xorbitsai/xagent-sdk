@@ -1,0 +1,13 @@
+{
+  "error": {
+    "code": "connector_in_use",
+    "message": "The connector is selected by team agents. Remove it from them first.",
+    "details": {
+      "reason": "selected_by_team_agent",
+      "agents": [
+        { "id": 11, "name": "Support bot" },
+        { "id": 12, "name": "Research helper" }
+      ]
+    }
+  }
+}

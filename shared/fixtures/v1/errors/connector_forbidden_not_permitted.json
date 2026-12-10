@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "connector_forbidden",
+    "message": "You do not have permission to change this connector.",
+    "details": {
+      "reason": "not_permitted"
+    }
+  }
+}

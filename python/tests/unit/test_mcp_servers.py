@@ -20,18 +20,22 @@ from pydantic import ValidationError
 from xagent_sdk import (
     AgentClient,
     ConnectorForbidden,
+    ConnectorInUse,
     ConnectorNameConflict,
     ConnectorNotEditable,
     ConnectorNotFound,
     ConnectorToolsUnavailable,
     ConnectorUnavailable,
+    ConnectorWouldBeDeleted,
     InternalError,
     InvalidInput,
     MalformedResponse,
     McpOAuthAuthorizationFailed,
     McpServer,
     McpServerTools,
+    McpServerUnshareResult,
     RateLimited,
+    TemporarilyUnavailable,
     TransportNotSupported,
     UserClient,
     XAgentError,
@@ -71,6 +75,8 @@ _CALLS: dict[str, _Call] = {
     "update": lambda u: u.mcp_servers.update(7, description="d"),
     "delete": lambda u: u.mcp_servers.delete(7),
     "set_enabled": lambda u: u.mcp_servers.set_enabled(7, False),
+    "share": lambda u: u.mcp_servers.share(7),
+    "unshare": lambda u: u.mcp_servers.unshare(7),
 }
 _ROUTES: dict[str, tuple[str, bytes]] = {
     "list": ("GET", b"/v1/mcp-servers"),
@@ -80,6 +86,8 @@ _ROUTES: dict[str, tuple[str, bytes]] = {
     "update": ("PATCH", b"/v1/mcp-servers/7"),
     "delete": ("DELETE", b"/v1/mcp-servers/7"),
     "set_enabled": ("PUT", b"/v1/mcp-servers/7/enabled"),
+    "share": ("POST", b"/v1/mcp-servers/7/share"),
+    "unshare": ("POST", b"/v1/mcp-servers/7/unshare"),
 }
 _EXPECTED_BODIES: dict[str, object] = {
     "list": None,
@@ -95,6 +103,8 @@ _EXPECTED_BODIES: dict[str, object] = {
     "update": {"description": "d"},
     "delete": None,
     "set_enabled": {"enabled": False},
+    "share": None,
+    "unshare": {"allow_delete": False},
 }
 _OK_FIXTURES: dict[str, str] = {
     "list": "mcp_servers_list",
@@ -104,8 +114,10 @@ _OK_FIXTURES: dict[str, str] = {
     "update": "mcp_server_write",
     "delete": "mcp_server_delete",
     "set_enabled": "mcp_server_write",
+    "share": "mcp_server_share",
+    "unshare": "mcp_server_unshare",
 }
-_WRITE_METHODS = ["create", "update", "delete", "set_enabled"]
+_WRITE_METHODS = ["create", "update", "delete", "set_enabled", "share", "unshare"]
 # Methods that take a connector id as their first argument.
 _ID_CALLS: dict[str, Callable[[UserClient, Any], object]] = {
     "get": lambda u, i: u.mcp_servers.get(i),
@@ -113,6 +125,8 @@ _ID_CALLS: dict[str, Callable[[UserClient, Any], object]] = {
     "update": lambda u, i: u.mcp_servers.update(i, description="d"),
     "delete": lambda u, i: cast(Any, u.mcp_servers).delete(i),
     "set_enabled": lambda u, i: u.mcp_servers.set_enabled(i, True),
+    "share": lambda u, i: u.mcp_servers.share(i),
+    "unshare": lambda u, i: u.mcp_servers.unshare(i),
 }
 
 
@@ -213,6 +227,23 @@ class TestUnexpectedResponses:
             _CALLS[method](c)
         assert type(exc.value) is InternalError
         assert exc.value.http_status == 405
+
+    @pytest.mark.parametrize("method", ["share", "unshare"])
+    def test_share_routes_missing_on_the_server_are_internal_error(
+        self, method: str
+    ) -> None:
+        # The open-source server has no team-sharing routes: its framework
+        # answers 404 without the V1 envelope. The 405 case is run for every
+        # write method by the test above.
+        with (
+            _make_user(
+                lambda req: httpx.Response(404, json={"detail": "Not Found"})
+            ) as c,
+            pytest.raises(InternalError) as exc,
+        ):
+            _CALLS[method](c)
+        assert type(exc.value) is InternalError
+        assert exc.value.http_status == 404
 
     def test_connector_not_found_keeps_its_status(self) -> None:
         body = error_envelope("connector_not_found")
@@ -345,6 +376,46 @@ _WRITE_ERROR_CASES: list[Any] = [
         ConnectorForbidden,
         {"reason": "team_shared"},
     ),
+    ("share", 404, "connector_not_found", ConnectorNotFound, None),
+    (
+        "share",
+        403,
+        "connector_forbidden_not_permitted",
+        ConnectorForbidden,
+        {"reason": "not_permitted"},
+    ),
+    (
+        "share",
+        409,
+        "connector_not_editable",
+        ConnectorNotEditable,
+        {"reason": "catalog"},
+    ),
+    ("share", 422, "validation_422", InvalidInput, None),
+    ("unshare", 404, "connector_not_found", ConnectorNotFound, None),
+    (
+        "unshare",
+        403,
+        "connector_forbidden_not_permitted",
+        ConnectorForbidden,
+        {"reason": "not_permitted"},
+    ),
+    (
+        "unshare",
+        409,
+        "connector_in_use",
+        ConnectorInUse,
+        {
+            "reason": "selected_by_team_agent",
+            "agents": [
+                {"id": 11, "name": "Support bot"},
+                {"id": 12, "name": "Research helper"},
+            ],
+        },
+    ),
+    ("unshare", 409, "connector_would_be_deleted", ConnectorWouldBeDeleted, None),
+    ("unshare", 503, "temporarily_unavailable", TemporarilyUnavailable, None),
+    ("unshare", 422, "validation_422", InvalidInput, None),
 ]
 
 
@@ -461,9 +532,12 @@ class TestDetailParsing:
             value = getattr(value, part)
         assert value == "future_value"
 
-    @pytest.mark.parametrize("field", [f.name for f in dataclasses.fields(McpServer)])
+    @pytest.mark.parametrize(
+        "field",
+        [f.name for f in dataclasses.fields(McpServer) if f.name != "shared_with_team"],
+    )
     def test_every_field_is_required(self, field: str) -> None:
-        assert len(dataclasses.fields(McpServer)) == 25
+        assert len(dataclasses.fields(McpServer)) == 26
         body = _detail()
         del body[field]
         with (
@@ -474,6 +548,30 @@ class TestDetailParsing:
         cause = exc.value.__cause__
         assert isinstance(cause, ValidationError)
         assert cause.errors()[0]["loc"] == (field,)
+
+
+class TestSharedWithTeamParsing:
+    def test_a_body_without_the_field_reads_as_none(self) -> None:
+        body = _detail()
+        del body["shared_with_team"]
+        with _make_user(lambda req: httpx.Response(200, json=body)) as c:
+            server = c.mcp_servers.get(7)
+        assert server.shared_with_team is None
+
+    @pytest.mark.parametrize("value", [True, False])
+    def test_a_body_with_the_field_passes_it_through(self, value: bool) -> None:
+        body = _detail()
+        body["shared_with_team"] = value
+        with _make_user(lambda req: httpx.Response(200, json=body)) as c:
+            server = c.mcp_servers.get(7)
+        assert server.shared_with_team is value
+
+    def test_the_list_fixture_marks_team_connectors_as_shared(self) -> None:
+        with _make_user(
+            lambda req: httpx.Response(200, json=response("mcp_servers_list"))
+        ) as c:
+            servers = c.mcp_servers.list()
+        assert all(s.shared_with_team is (s.access == "team") for s in servers)
 
 
 class TestListToolsParsing:
@@ -828,7 +926,7 @@ class TestSetEnabledBody:
 
 
 class TestWriteResponseParsing:
-    @pytest.mark.parametrize("method", ["create", "update", "set_enabled"])
+    @pytest.mark.parametrize("method", ["create", "update", "set_enabled", "share"])
     def test_the_write_fixture_parses_into_a_connector(self, method: str) -> None:
         body = response("mcp_server_write")
         with _make_user(lambda req: httpx.Response(200, json=body)) as c:
@@ -856,7 +954,18 @@ class TestWriteResponseParsing:
             c.mcp_servers.delete(3)
         assert exc.value.http_status is None
 
-    @pytest.mark.parametrize("method", ["create", "update", "set_enabled"])
+    @pytest.mark.parametrize("body", [[], "ok"], ids=["array", "string"])
+    def test_unshare_rejects_a_body_that_is_not_an_object(self, body: object) -> None:
+        with (
+            _make_user(lambda req: httpx.Response(200, json=body)) as c,
+            pytest.raises(MalformedResponse, match="expected a JSON object") as exc,
+        ):
+            c.mcp_servers.unshare(7)
+        assert exc.value.http_status is None
+
+    @pytest.mark.parametrize(
+        "method", ["create", "update", "set_enabled", "share", "unshare"]
+    )
     def test_a_write_with_a_bad_body_says_the_server_accepted_the_request(
         self, method: str
     ) -> None:
@@ -874,3 +983,127 @@ class TestWriteResponseParsing:
         ):
             c.mcp_servers.get(7)
         assert "the server accepted the request" not in exc.value.message
+
+
+class TestShare:
+    def test_it_posts_without_a_body_and_returns_a_shared_connector(self) -> None:
+        req = _capture_write(lambda c: c.mcp_servers.share(7), "mcp_server_share")
+        assert req.method == "POST"
+        assert req.url.raw_path == b"/v1/mcp-servers/7/share"
+        assert req.content == b""
+
+        body = response("mcp_server_share")
+        with _make_user(lambda r: httpx.Response(200, json=body)) as c:
+            server = c.mcp_servers.share(7)
+        assert isinstance(server, McpServer)
+        assert server.shared_with_team is True
+        assert set(body) == {f.name for f in dataclasses.fields(McpServer)}
+
+
+class TestUnshare:
+    @pytest.mark.parametrize("allow_delete", [False, True])
+    def test_the_body_always_carries_allow_delete(self, allow_delete: bool) -> None:
+        req = _capture_write(
+            lambda c: c.mcp_servers.unshare(7, allow_delete=allow_delete),
+            "mcp_server_unshare",
+        )
+        assert req.method == "POST"
+        assert req.url.raw_path == b"/v1/mcp-servers/7/unshare"
+        assert _body(req) == {"allow_delete": allow_delete}
+
+    def test_the_default_sends_false(self) -> None:
+        req = _capture_write(lambda c: c.mcp_servers.unshare(7), "mcp_server_unshare")
+        assert _body(req) == {"allow_delete": False}
+
+    def test_it_returns_the_result_object(self) -> None:
+        with _make_user(
+            lambda req: httpx.Response(200, json={"id": 7, "connector_deleted": True})
+        ) as c:
+            result = c.mcp_servers.unshare(7, allow_delete=True)
+        assert result == McpServerUnshareResult(id=7, connector_deleted=True)
+
+    @pytest.mark.parametrize("missing", ["id", "connector_deleted"])
+    def test_a_body_missing_a_field_is_malformed(self, missing: str) -> None:
+        body = response("mcp_server_unshare")
+        del body[missing]
+        with (
+            _make_user(lambda req: httpx.Response(200, json=body)) as c,
+            pytest.raises(MalformedResponse) as exc,
+        ):
+            c.mcp_servers.unshare(7)
+        cause = exc.value.__cause__
+        assert isinstance(cause, ValidationError)
+        assert cause.errors()[0]["loc"] == (missing,)
+
+    def test_the_fixture_parses_field_for_field(self) -> None:
+        body = response("mcp_server_unshare")
+        with _make_user(lambda req: httpx.Response(200, json=body)) as c:
+            result = c.mcp_servers.unshare(7)
+        assert {f.name for f in dataclasses.fields(McpServerUnshareResult)} == set(body)
+        assert result.id == body["id"]
+        assert result.connector_deleted is body["connector_deleted"]
+
+    def test_connector_in_use_lists_the_agents(self) -> None:
+        body = error_envelope("connector_in_use")
+        with (
+            _make_user(lambda req: httpx.Response(409, json=body)) as c,
+            pytest.raises(ConnectorInUse) as exc,
+        ):
+            c.mcp_servers.unshare(7)
+        assert exc.value.agents == [
+            {"id": 11, "name": "Support bot"},
+            {"id": 12, "name": "Research helper"},
+        ]
+        assert exc.value.details == body["error"]["details"]
+
+    @pytest.mark.parametrize(
+        "details",
+        [
+            None,
+            {},
+            {"agents": None},
+            {"agents": "x"},
+            {"agents": {"id": 1}},
+            {"agents": []},
+        ],
+        ids=["missing", "empty", "null", "string", "object", "empty-list"],
+    )
+    def test_connector_in_use_without_usable_agents_has_an_empty_list(
+        self, details: dict[str, Any] | None
+    ) -> None:
+        error: dict[str, Any] = {"code": "connector_in_use", "message": "m"}
+        if details is not None:
+            error["details"] = details
+        with (
+            _make_user(lambda req: httpx.Response(409, json={"error": error})) as c,
+            pytest.raises(ConnectorInUse) as exc,
+        ):
+            c.mcp_servers.unshare(7)
+        assert exc.value.agents == []
+
+    def test_connector_in_use_skips_entries_that_are_not_objects(self) -> None:
+        error = {
+            "code": "connector_in_use",
+            "message": "m",
+            "details": {"agents": [{"id": 1, "name": "a"}, 3, "x"]},
+        }
+        with (
+            _make_user(lambda req: httpx.Response(409, json={"error": error})) as c,
+            pytest.raises(ConnectorInUse) as exc,
+        ):
+            c.mcp_servers.unshare(7)
+        assert exc.value.agents == [{"id": 1, "name": "a"}]
+
+    @pytest.mark.parametrize("allow_delete", [1, 0, "true", None])
+    def test_a_non_bool_allow_delete_is_refused_before_sending(
+        self, allow_delete: object
+    ) -> None:
+        calls: list[httpx.Request] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            calls.append(req)
+            return httpx.Response(200, json=response("mcp_server_unshare"))
+
+        with _make_user(handler) as c, pytest.raises(TypeError):
+            c.mcp_servers.unshare(7, allow_delete=cast(Any, allow_delete))
+        assert calls == []

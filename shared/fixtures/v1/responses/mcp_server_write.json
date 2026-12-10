@@ -28,5 +28,6 @@
   "connected_account": null,
   "authorization": null,
   "created_at": "2026-11-13T06:33:40",
-  "updated_at": "2026-11-13T06:33:40"
+  "updated_at": "2026-11-13T06:33:40",
+  "shared_with_team": false
 }
