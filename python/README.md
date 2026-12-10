@@ -1151,6 +1151,44 @@ without an error. When another agent calls this agent, such a `general` model
 fails the call, and such a model in another slot is left unused. For a team
 agent, prefer models shared with the team.
 
+### 18. Publish or unpublish an agent
+
+`agents.publish()` publishes an agent you can manage, as the web app does, and
+`agents.unpublish()` takes it back. Both return the agent's configuration as an
+`AgentDetail`, read again after the change is stored.
+
+```python
+from xagent_sdk import UserClient
+
+AGENT_ID = 42
+
+with UserClient() as user:
+    agent = user.agents.publish(AGENT_ID)
+    print(agent.status, agent.published_at)
+
+    agent = user.agents.unpublish(AGENT_ID)
+    print(agent.status, agent.published_at)
+```
+
+A published agent can be used through the public chat widget (when it is
+enabled and the request's origin is allowed), the share link (when sharing is
+on), A2A, by other agents that call it, and in workforces. Starting a task with
+a runtime key or a personal key does not depend on this.
+
+After `unpublish()`, the public chat widget, the share link, A2A, other agents
+and workforces no longer take the agent into new work. Work they already
+started is not stopped: a chat turn in progress finishes, and an agent or
+workforce run that could call the agent when it started may still call it.
+Starting a task with a runtime key or a personal key is not affected.
+
+Both calls are safe to repeat. `publish()` on an agent that is already
+published and `unpublish()` on one that is not return the agent as it is and
+write nothing; `published_at` keeps its value. An archived agent is published
+by `publish()`, and `unpublish()` returns it as it is. No request body is sent.
+A `500` (`InternalError`) can come after the change was stored; sending the
+request again is safe. `AgentNotFound` can also mean you can no longer see the
+agent after the change, although the change is stored.
+
 ## API reference
 
 All methods are synchronous.
@@ -1179,6 +1217,8 @@ can reach.
 | `user.agents.replace_skills(agent_id, skills)` | `AgentSkillsUpdate` | PUT `/v1/agents/{agent_id}/skills`; 404 → `AgentNotFound`; replaces the whole list, `[]` clears it, and the later of two writers wins; a single string raises `TypeError` before any request; a new name that is neither visible nor valid → `InvalidInput` (400); `unresolved_for_caller` lists added names you cannot see, stored anyway |
 | `user.agents.get(agent_id)` | `AgentDetail` | GET `/v1/agents/{agent_id}`; `agent_id` must be an `int` (anything else raises `TypeError` before any request); wire `id` is `agent_id` and wire `user_id` is `owner_user_id`; 404 → `AgentNotFound`; out-of-range id → `InvalidInput` (422); a body that is not the expected object, or lacks a field or has one that cannot be read as its declared type, raises `MalformedResponse` (`models` only has to be an object or `None`) |
 | `user.agents.update(agent_id, *, name=..., description=..., instructions=..., execution_mode=..., models=...)` | `AgentDetail` | PATCH `/v1/agents/{agent_id}`; only the parameters you pass are sent, passing none returns the current configuration; none of `name`, `description`, `instructions`, `execution_mode` accepts `None` (pass `""` to empty `description` or `instructions`); `execution_mode` is one of `"flash"` (a short path for simple tasks that can still call tools), `"balanced"` (step-by-step reasoning with tools), `"think"` (plan first, then run) or `"auto"` (the model chooses between a direct answer, step-by-step work and a plan), sent as given and not checked by the SDK, and any other value, a different case included, → `InvalidInput` (422), as is the value `get()` returns for an agent saved by another path when it is outside the four; a server that predates `execution_mode` answers 422 `Extra inputs are not permitted`; `models` merges slot by slot (`{"visual": None}` clears a slot, a slot you leave out is kept) and is copied into the request; a slot sent with the model it already stores is not checked, any other slot takes only a model `list_assignable_models()` lists with `owner_can_use=True`, and `AgentDetail.models` from `get()` cannot always be passed back as is; of two concurrent writers the later one wins, and new tasks use the new values at once while a task already running can keep the previous values for a while; safe to repeat; `agent_id` must be an `int`, else `TypeError` before any request; 404 → `AgentNotFound`; a model slot that cannot take the model → `ModelNotAssignable` (400) with `details["models"]`; a name already in use, or a description over 10000 characters and longer than the stored one → `InvalidInput` (400); `instructions` has no length limit other than the 1000000-character bound; a malformed value, or an out-of-range id → `InvalidInput` (422); a body that is not the expected agent raises `MalformedResponse`, and the change may already be stored |
+| `user.agents.publish(agent_id)` | `AgentDetail` | POST `/v1/agents/{agent_id}/publish`; no request body; an agent that is already published is returned as it is and nothing is written; safe to repeat; `agent_id` must be an `int`, else `TypeError` before any request; 404 → `AgentNotFound`; an out-of-range id → `InvalidInput` (422); a 500 `InternalError` can come after the change was stored; a body that is not the expected agent raises `MalformedResponse` |
+| `user.agents.unpublish(agent_id)` | `AgentDetail` | POST `/v1/agents/{agent_id}/unpublish`; no request body; work the widget, share link, A2A, other agents and workforces already started is not stopped; an agent that is not published is returned as it is and nothing is written; safe to repeat; `agent_id` must be an `int`, else `TypeError` before any request; 404 → `AgentNotFound`; an out-of-range id → `InvalidInput` (422); a 500 `InternalError` can come after the change was stored; a body that is not the expected agent raises `MalformedResponse` |
 | `user.agents.list_assignable_models(agent_id)` | `list[ModelForAgent]` | GET `/v1/agents/{agent_id}/assignable-models`; every `llm` model you can use, in server order, each with `owner_can_use`, which says whether the agent's owner can use it too; a model the owner cannot use is listed with `owner_can_use=False`, and `update()` takes only a model with `owner_can_use=True`; `[]` means you can use no `llm` model; `agent_id` must be an `int`, else `TypeError` before any request; 404 → `AgentNotFound`; an out-of-range id → `InvalidInput` (422); a body that is not an array of models, or an entry whose `owner_can_use` is missing or cannot be read as a bool, raises `MalformedResponse` (never `[]`) |
 | `user.agents.get_connectors(agent_id)` | `AgentConnectors` | GET `/v1/agents/{agent_id}/connectors`; `agent_id` must be an `int` (anything else raises `TypeError` before any request); 404 → `AgentNotFound`; a body that is not the expected object, or lacks any of its four fields, raises `MalformedResponse` (never an empty selection); `connectors=[]` with `all_connectors=True` can also be an agent that uses the default tool set |
 | `user.agents.replace_connectors(agent_id, connectors, *, all_connectors)` | `AgentConnectors` | PUT `/v1/agents/{agent_id}/connectors`; replaces the whole selection, `[]` clears it, and the later of two writers wins; `all_connectors` is required and has no default; a single string, or an `agent_id` that is not an `int`, raises `TypeError` before any request; 404 → `AgentNotFound`; an added name you cannot see → `InvalidInput` (400); a team that cannot use the selection → `ConnectorNotShared`; an agent on the default tool set → `AgentToolsUnconfigured`; `unresolved` lists names on the agent that you cannot see |

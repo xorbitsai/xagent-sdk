@@ -5,8 +5,9 @@ caller: list the user's agents, create new ones (structured or from a
 template), rotate the runtime API key on an existing agent, list or revoke
 an agent's runtime keys, read or replace an agent's skill list, read or
 replace an agent's connector selection, read or change an agent's
-configuration, and list the models its slots can take. Besides rotating the
-runtime key, you can add a runtime key without revoking the others.
+configuration, publish or unpublish an agent, and list the models its slots
+can take. Besides rotating the runtime key, you can add a runtime key without
+revoking the others.
 
 ``create()`` and ``create_from_template()`` default to
 ``generate_runtime_key=True`` to match the backend default; the returned
@@ -85,7 +86,8 @@ def _require_runtime_key(
 
 def _agent_path(agent_id: int) -> str:
     """The URL path of one agent, for ``get()``, ``update()``,
-    ``list_assignable_models()``, ``add_key()`` and the connector methods.
+    ``list_assignable_models()``, ``add_key()``, ``publish()``, ``unpublish()``
+    and the connector methods.
 
     ``agent_id`` must be an integer: ``quote()`` leaves ``"."`` and ``".."``
     as they are and the HTTP client folds them away (``".."`` would reach
@@ -553,6 +555,86 @@ class AgentsAPI:
             json={} if label is None else {"label": label},
         )
         return _parse_add_key(_json_body(resp, "runtime key addition"))
+
+    def publish(self, agent_id: int) -> AgentDetail:
+        """``POST /v1/agents/{agent_id}/publish`` -- publish an agent.
+
+        Publishes an agent the key holder can manage, as the web app does. A
+        published agent can be used through the public chat widget (when it is
+        enabled and the request's origin is allowed), the share link (when
+        sharing is on), A2A, by other agents that call it, and in workforces.
+        Starting a task with a runtime key or a personal key does not depend
+        on this.
+
+        No request body is sent. An agent that is already published is
+        returned as it is: nothing is written and ``published_at`` keeps its
+        value, so calling this again is safe. An archived agent is published.
+        The result is the configuration read again once the change is stored.
+
+        Args:
+            agent_id: An agent the key holder can manage. Must be an ``int``
+                (``True`` and ``False`` count as 1 and 0); anything else
+                raises ``TypeError`` before a request is sent.
+
+        Raises:
+            TypeError: ``agent_id`` is not an integer; raised before any
+                request is sent.
+            InvalidAPIKey: the key is missing, is not a personal key, or is
+                revoked (HTTP 401).
+            AgentNotFound: the agent does not exist or the key holder cannot
+                manage it (HTTP 404). It is also raised when the key holder
+                can no longer see the agent after the change, although the
+                change is stored.
+            InvalidInput: ``agent_id`` is out of range (HTTP 422).
+            InternalError: a server error (HTTP 500), which may come after
+                the change was stored; calling again is safe. A response
+                without the V1 error envelope, carrying its own status.
+            XAgentTransportError: the request did not complete.
+            MalformedResponse: the response status is not 200, the body is not
+                JSON, or it is not an agent object.
+        """
+        resp = self._client._request("POST", _agent_path(agent_id) + "/publish")
+        return _parse_agent_detail(_json_body(resp, "agent publication"))
+
+    def unpublish(self, agent_id: int) -> AgentDetail:
+        """``POST /v1/agents/{agent_id}/unpublish`` -- unpublish an agent.
+
+        Unpublishes an agent the key holder can manage, as the web app does.
+        The public chat widget, the share link, A2A, other agents and
+        workforces no longer take this agent into new work. Work they already
+        started is not stopped: a chat turn in progress finishes, and an agent
+        or workforce run that could call this agent when it started may still
+        call it. Starting a task with a runtime key or a personal key is not
+        affected.
+
+        No request body is sent. An agent that is not published is returned as
+        it is and nothing is written, so calling this again is safe. The
+        result is the configuration read again once the change is stored.
+
+        Args:
+            agent_id: An agent the key holder can manage. Must be an ``int``
+                (``True`` and ``False`` count as 1 and 0); anything else
+                raises ``TypeError`` before a request is sent.
+
+        Raises:
+            TypeError: ``agent_id`` is not an integer; raised before any
+                request is sent.
+            InvalidAPIKey: the key is missing, is not a personal key, or is
+                revoked (HTTP 401).
+            AgentNotFound: the agent does not exist or the key holder cannot
+                manage it (HTTP 404). It is also raised when the key holder
+                can no longer see the agent after the change, although the
+                change is stored.
+            InvalidInput: ``agent_id`` is out of range (HTTP 422).
+            InternalError: a server error (HTTP 500), which may come after
+                the change was stored; calling again is safe. A response
+                without the V1 error envelope, carrying its own status.
+            XAgentTransportError: the request did not complete.
+            MalformedResponse: the response status is not 200, the body is not
+                JSON, or it is not an agent object.
+        """
+        resp = self._client._request("POST", _agent_path(agent_id) + "/unpublish")
+        return _parse_agent_detail(_json_body(resp, "agent unpublication"))
 
     def list_keys(self, agent_id: int, *, include_revoked: bool = False) -> _KeyList:
         """``GET /v1/agents/{agent_id}/api-keys`` -- list an agent's runtime keys.
