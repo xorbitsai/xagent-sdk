@@ -1,0 +1,12 @@
+{
+  "id": 32,
+  "client_application_id": 7,
+  "target_type": "agent",
+  "target_id": 43,
+  "created_by_user_id": 11,
+  "created_at": "2026-11-04T08:00:00Z",
+  "session_file_uploads_enabled": false,
+  "session_conversation_history_enabled": false,
+  "session_voice_enabled": false,
+  "session_process_view": "show"
+}

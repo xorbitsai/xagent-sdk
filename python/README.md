@@ -31,7 +31,7 @@ Set credentials via environment (recommended) or pass them to the
 constructors:
 
 ```bash
-# personal key — for UserClient (identity, templates, agents, skills, MCP connectors, models, and tasks on any agent you can see)
+# personal key — for UserClient (identity, templates, agents, skills, MCP connectors, models, client applications on Xagent Cloud, and tasks on any agent you can see)
 export XAGENT_PERSONAL_KEY="xag_personal_..."
 
 # runtime key — for AgentClient (chat tasks against a specific agent)
@@ -116,11 +116,17 @@ Persist it to a secret manager before discarding the
 - **Personal key**: ``xag_personal_<prefix>_<secret>`` — the user's
   long-lived credential, held by ``UserClient``. Authorizes ``/v1/me``,
   ``/v1/templates*``, ``/v1/agents*``, ``/v1/skills*``,
-  ``/v1/mcp-servers*``, ``/v1/models`` and the ``/v1/chat/tasks*`` task
-  endpoints (``user.tasks``). A task started
+  ``/v1/mcp-servers*``, ``/v1/models``, the ``/v1/chat/tasks*`` task
+  endpoints (``user.tasks``) and, on Xagent Cloud only,
+  ``/v1/client-applications*``. A task started
   this way runs as you, not as the agent's owner, and every personal key
   of yours sees the tasks any of them created, until the task's agent is
   deleted.
+- **Client application**: an external access identity that a team
+  administrator creates in the web app; it has a ``client_id``. Once an
+  agent is granted to it, the customer's own system can call that agent
+  through the application. ``UserClient.client_applications`` reads the
+  team's applications and manages those grants (Xagent Cloud only).
 - **Agent**: a server-side template instance (system prompt + tools +
   model config). Created via ``UserClient.agents.create()`` or
   ``UserClient.agents.create_from_template()``.
@@ -381,7 +387,7 @@ All SDK exceptions inherit from `XAgentError` and carry `code`,
 | Exception | HTTP | Server code |
 |---|---|---|
 | `InvalidAPIKey` | 401 | `invalid_api_key` |
-| `AgentNotFound` | 404 | `agent_not_found` |
+| `AgentNotFound` | 404 | `agent_not_found` -- also raised by `client_applications.grant()` for an agent that does not exist, belongs to another team or is not yours |
 | `TaskNotFound` | 404 | `task_not_found` |
 | `TemplateNotFound` | 404 | `template_not_found` |
 | `APIKeyNotFound` | 404 | `api_key_not_found` -- raised by `agents.revoke_key()` when the agent has no runtime key with that id |
@@ -399,6 +405,12 @@ All SDK exceptions inherit from `XAgentError` and carry `code`,
 | `ModelNotAssignable` | 400 | `model_not_assignable` -- raised by `agents.update()` when a model slot it changes cannot take the requested model; nothing is written; `details["models"]` lists each refused slot, in slot order, as `{"slot", "id", "reason"}` (`id` is the requested model's id), plus `owner_user_id` when `reason` is `owner_cannot_use`; `reason` is `unavailable`, `not_llm` or `owner_cannot_use` (treat any other string as `unavailable`), and a slot sent with the model it already stores is never listed |
 | `AgentToolsUnconfigured` | 409 | `agent_tools_unconfigured` -- raised by `agents.replace_connectors()` when the agent uses the default tool set and has no selection of its own; choose its tools in the web app first; `get_connectors()` never raises it |
 | `AgentForbidden` | 403 | `agent_forbidden` -- raised by `agents.update()` when you can manage the agent but the change needs a team admin, for example setting `visibility` to `admins` without being a team admin (a team member who is not a team admin cannot see an `admins` agent at all and gets `AgentNotFound` for it instead); `details["reason"]` is `team_admin_required` today, treat any other string as a refusal too; nothing is changed, and a request also refused for another reason raises that error instead |
+| `ClientApplicationNotFound` | 404 | `client_application_not_found` -- raised by `client_applications.get()`, `grant()`, `revoke_grant()` and `update_grant()` when the application does not exist or belongs to another team, and by the three writes when it is revoked |
+| `ClientApplicationGrantNotFound` | 404 | `client_application_grant_not_found` -- raised by `client_applications.revoke_grant()` and `update_grant()` when the grant does not exist or belongs to another application, including one already removed |
+| `ClientApplicationGrantExists` | 409 | `client_application_grant_exists` -- raised by `client_applications.grant()` when the agent is already granted to the application; after a timeout and a resend it can mean the first call succeeded |
+| `ClientApplicationGrantOwnerMismatch` | 409 | `client_application_grant_owner_mismatch` -- raised by `client_applications.grant()` when the application already holds an agent with a different owner |
+| `AgentNotPublished` | 409 | `agent_not_published` -- raised by `client_applications.grant()` for an agent that is not published; publish it in the web app first |
+| `TeamAdminRequired` | 403 | `team_admin_required` -- raised by every `client_applications` method when the key holder is not a team administrator or is in no team |
 | `ConnectorToolsUnavailable` | 502 | `connector_tools_unavailable` -- raised by `mcp_servers.list_tools()` when no tools were loaded; `details["reason"]` and `details["failures"]` (a list of `{"phase", "attempts"}`) say what failed |
 | `TaskBusy` | 409 | `task_busy` |
 | `TaskNotCancellable` | 409 | `task_not_cancellable` -- raised by `cancel()` when the task already ended without being cancelled, or another turn replaced the one the cancel was aimed at; do not retry |
@@ -453,7 +465,7 @@ SDK-coined codes:
 | Exception | Cause |
 |---|---|
 | `XAgentTransportError` | network / DNS / TLS error below the HTTP layer, or an `events()` stream whose last frame was not a closing frame |
-| `MalformedResponse` | HTTP succeeded but the body did not match the shape the SDK needs; `events()` also raises it when the stream endpoint answers 200 with a content type other than `text/event-stream` or a declared charset other than UTF-8, or with a status that is neither an error nor 200 (a redirect or a 204) -- the latter carrying that status on `http_status`; `create()`/`append()`/`reply()` raise it when the 202 body does not validate, after the server accepted the write, so do not resend it blindly: a retried `create()` starts a second task, and a retried `append()`/`reply()` can send the message twice; every method that decodes JSON -- `me()`, `agents.*`, `templates.*`, `tasks.create()`/`append()`/`reply()`/`get()`/`steps()` and the `WorkspaceClient` methods -- raises it when the status is not the endpoint's success status (200, or 202 for `create()`/`append()`/`reply()`), for example a redirect or a 204, carrying that status on `http_status`, and when that body is not JSON; the `skills.*` methods raise it when the status is not 200 (a redirect or a 204 -- carrying that status on `http_status`), when a 200 body is not JSON, or when its shape is wrong -- `skills.list()` never turns a wrong body into an empty list -- and `skills.create()`/`skills.upload()`/`skills.update()` can be retried safely after it; `agents.get_skills()` and `agents.replace_skills()` raise it in the same three cases -- `get_skills()` never turns a wrong body into an empty list -- and after it on `replace_skills()` call `get_skills()` to check what the server stored; `agents.get_connectors()` and `agents.replace_connectors()` raise it in the same three cases -- `get_connectors()` never turns a wrong body into an empty selection -- and after it on `replace_connectors()` the replacement may already have been applied, and calling it again declares the same selection once more (nothing is written if nobody changed the agent in the meantime; a change someone else made in the meantime is overwritten); `agents.get()` and `models.list()` raise it in the same three cases -- `agents.get()` never turns a wrong body into an empty agent, and `models.list()` never turns one into an empty list; `agents.list_assignable_models()` raises it in the same three cases and for an entry whose `owner_can_use` is missing or cannot be read as a bool, never turning a wrong body into an empty list, and `agents.update()`, `agents.publish()` and `agents.unpublish()` raise it in those cases too, after the server may already have applied the change (repeating the call is safe, or call `agents.get()` to see what is stored); `agents.add_key()` raises it when the body is not a key with a non-empty `full_key`, after the server may already have created the key, so do not resend it blindly: list the keys with `agents.list_keys()` first; `mcp_servers.list()`, `mcp_servers.get()` and `mcp_servers.list_tools()` raise it in the same three cases -- `mcp_servers.list()` never turns a wrong body into an empty list -- and `mcp_servers.create()`, `update()`, `delete()`, `set_enabled()`, `share()` and `unshare()` raise it in those cases too, after the server may already have applied the write: `update()`, `set_enabled()` and `share()` can be repeated safely, a repeated `unshare()` with the same arguments returns `connector_deleted=False` or raises `ConnectorNotFound` once the first call went through (both mean it is done), a repeated `delete()` raises `ConnectorNotFound` (or `ConnectorForbidden` while your team still shares the connector), and a repeated `create()` raises `ConnectorNameConflict`; `TaskInfo.parsed()` raises it when the structured result fields break the server's contract (a `ready` status without an object, or another status without a reason) |
+| `MalformedResponse` | HTTP succeeded but the body did not match the shape the SDK needs; `events()` also raises it when the stream endpoint answers 200 with a content type other than `text/event-stream` or a declared charset other than UTF-8, or with a status that is neither an error nor 200 (a redirect or a 204) -- the latter carrying that status on `http_status`; `create()`/`append()`/`reply()` raise it when the 202 body does not validate, after the server accepted the write, so do not resend it blindly: a retried `create()` starts a second task, and a retried `append()`/`reply()` can send the message twice; every method that decodes JSON -- `me()`, `agents.*`, `templates.*`, `tasks.create()`/`append()`/`reply()`/`get()`/`steps()` and the `WorkspaceClient` methods -- raises it when the status is not the endpoint's success status (200, or 202 for `create()`/`append()`/`reply()`), for example a redirect or a 204, carrying that status on `http_status`, and when that body is not JSON; the `skills.*` methods raise it when the status is not 200 (a redirect or a 204 -- carrying that status on `http_status`), when a 200 body is not JSON, or when its shape is wrong -- `skills.list()` never turns a wrong body into an empty list -- and `skills.create()`/`skills.upload()`/`skills.update()` can be retried safely after it; `agents.get_skills()` and `agents.replace_skills()` raise it in the same three cases -- `get_skills()` never turns a wrong body into an empty list -- and after it on `replace_skills()` call `get_skills()` to check what the server stored; `agents.get_connectors()` and `agents.replace_connectors()` raise it in the same three cases -- `get_connectors()` never turns a wrong body into an empty selection -- and after it on `replace_connectors()` the replacement may already have been applied, and calling it again declares the same selection once more (nothing is written if nobody changed the agent in the meantime; a change someone else made in the meantime is overwritten); `agents.get()` and `models.list()` raise it in the same three cases -- `agents.get()` never turns a wrong body into an empty agent, and `models.list()` never turns one into an empty list; `agents.list_assignable_models()` raises it in the same three cases and for an entry whose `owner_can_use` is missing or cannot be read as a bool, never turning a wrong body into an empty list, and `agents.update()`, `agents.publish()` and `agents.unpublish()` raise it in those cases too, after the server may already have applied the change (repeating the call is safe, or call `agents.get()` to see what is stored); `agents.add_key()` raises it when the body is not a key with a non-empty `full_key`, after the server may already have created the key, so do not resend it blindly: list the keys with `agents.list_keys()` first; `mcp_servers.list()`, `mcp_servers.get()` and `mcp_servers.list_tools()` raise it in the same three cases -- `mcp_servers.list()` never turns a wrong body into an empty list -- and `mcp_servers.create()`, `update()`, `delete()`, `set_enabled()`, `share()` and `unshare()` raise it in those cases too, after the server may already have applied the write: `update()`, `set_enabled()` and `share()` can be repeated safely, a repeated `unshare()` with the same arguments returns `connector_deleted=False` or raises `ConnectorNotFound` once the first call went through (both mean it is done), a repeated `delete()` raises `ConnectorNotFound` (or `ConnectorForbidden` while your team still shares the connector), and a repeated `create()` raises `ConnectorNameConflict`; `client_applications.list()` and `get()` raise it in the same three cases -- `list()` never turns a wrong body into an empty list -- and `grant()` and `update_grant()` raise it in those cases too, after the server may already have applied the write: `update_grant()` can be repeated safely, and after `grant()` call `get()` first because a repeated `grant()` raises `ClientApplicationGrantExists`; `revoke_grant()` raises it when the status is not 204, carrying that status on `http_status`; `TaskInfo.parsed()` raises it when the structured result fields break the server's contract (a `ready` status without an object, or another status without a reason) |
 | `RunMismatch` | `wait()` / `run()` with an expected run: the snapshot about to be returned shows another run or no run (code `run_mismatch`); `TaskInfo.parsed(expected_run_id=...)` and `RunResult.parsed()` for the same reason; a subclass of `StructuredOutputError` |
 | `UnsupportedFeature` | `create()` / `append()` / `run()` with a `response_format`: `GET /v1/features` answered 404 or does not list `structured_output` (raised before the write, `task_id=None`), or the write's response did not echo the format back (`task_id` is the accepted task) |
 | `UnsupportedSchema` | a `response_format` refused before any request: it breaks a server rule checked locally (`rule`, `path` and `message` as the server reports them); a Pydantic model that cannot be converted raises its subclass `UnsupportedModel` |
@@ -1272,6 +1284,59 @@ Once a team agent is `"admins"`, team members who are not team admins, its
 creator included, cannot see it: they get `AgentNotFound` from `get()` and
 `update()` for it, not `AgentForbidden`.
 
+### 20. Manage client applications and their agent grants (Xagent Cloud)
+
+A client application is an external access identity that a team administrator
+creates in the web app. Granting an agent to it lets the customer's own system
+call that agent. This needs the personal key of a team administrator.
+
+```python
+from xagent_sdk import (
+    AgentNotPublished,
+    ClientApplicationStatus,
+    SessionProcessView,
+    UserClient,
+)
+
+APP_ID = 7
+AGENT_ID = 42
+
+with UserClient() as user:
+    for app in user.client_applications.list(status=ClientApplicationStatus.ACTIVE):
+        print(app.id, app.name, app.client_id)
+
+    app = user.client_applications.get(APP_ID)
+    for grant in app.grants:
+        print(grant.id, grant.target_id, grant.session_process_view)
+
+    try:
+        grant = user.client_applications.grant(APP_ID, AGENT_ID)
+    except AgentNotPublished:
+        print("Publish the agent in the web app, then grant it again.")
+    else:
+        grant = user.client_applications.update_grant(
+            APP_ID,
+            grant.id,
+            session_file_uploads_enabled=True,
+            session_process_view=SessionProcessView.COLLAPSED,
+        )
+        print(grant.session_file_uploads_enabled, grant.session_process_view)
+```
+
+This is available only on Xagent Cloud. A self-hosted server answers 404;
+one that also serves the web app can answer 405 to `grant()`,
+`revoke_grant()` and `update_grant()` instead. Neither answer has an error
+envelope, so both raise `InternalError` with that status on `http_status`,
+not `ClientApplicationNotFound`. Only the personal key of a team administrator
+works; any other holder gets `TeamAdminRequired`.
+
+`update_grant()` sends only the arguments you pass. None of them accepts
+`None`, and calling it with no argument at all is refused with `InvalidInput`.
+`user.client_applications.revoke_grant(APP_ID, grant.id)` removes a grant.
+
+Creating an application, rotating its secret, revoking it, and changing its
+policy or token refresh address can only be done in the web app.
+
 ## API reference
 
 All methods are synchronous.
@@ -1279,7 +1344,8 @@ All methods are synchronous.
 ### `UserClient` — personal key surface
 
 Constructed with a personal key; talks to `/v1/me`, `/v1/templates*`,
-`/v1/agents*`, `/v1/skills*`, `/v1/mcp-servers*`, `/v1/models` and `/v1/chat/tasks*`.
+`/v1/agents*`, `/v1/skills*`, `/v1/mcp-servers*`, `/v1/models`, `/v1/chat/tasks*` and,
+on Xagent Cloud only, `/v1/client-applications*`.
 See the `UserClient` docstring for which agents and tasks a personal key
 can reach.
 
@@ -1322,6 +1388,11 @@ can reach.
 | `user.mcp_servers.share(server_id)` | `McpServer` | POST `/v1/mcp-servers/{server_id}/share`, no body; shares your connector with your team, and a connector the team already shares is returned unchanged; `shared_with_team` is `True` in the result; only the creator can share it, and you must be on a team (otherwise `ConnectorForbidden`, `not_permitted`) and a catalog connector cannot be shared (`ConnectorNotEditable`, `catalog`); team agents then use the credentials you configured, so a static key is usable indirectly by everyone who can run those agents; only a team admin can stop sharing; only a deployment that supports team sharing has this route, any other server answers 404 or 405 without the V1 envelope → `InternalError`; safe to repeat |
 | `user.mcp_servers.unshare(server_id, *, allow_delete=False)` | `McpServerUnshareResult` | POST `/v1/mcp-servers/{server_id}/unshare`, body `{"allow_delete": ...}` always sent; team admin only (`ConnectorForbidden`); a team agent that names the connector → `ConnectorInUse` (`agents`); when nothing else references the connector, deleting it needs `allow_delete=True`, otherwise `ConnectorWouldBeDeleted`, and with it the deletion is permanent; the team changed during the call → `TemporarilyUnavailable` (retry); `connector_deleted` is `False` when the connector still exists; a repeat gives `connector_deleted=False` for a caller who still has their own link and `ConnectorNotFound` for an admin who saw it only through the team, which means it is done; a non-bool `allow_delete` raises `TypeError` before any request; same 404 or 405 behaviour as `share()` |
 | `user.models.list()` | `list[ModelInfo]` | GET `/v1/models`; every model you can use, of every category, in server order; only `category="llm"` models take effect in an agent's model slots, and `agents.get()` lists a slot holding another category in `unresolved_models`; a body that is not an array of models raises `MalformedResponse` (never `[]`) |
+| `user.client_applications.list(status=None)` | `list[ClientApplication]` | GET `/v1/client-applications`; your team's applications in server order, without their grants; `status` (`ClientApplicationStatus` or `"active"` / `"revoked"`) is sent as given and any other value → `InvalidInput` (422); a body that is not an array of applications raises `MalformedResponse` (never `[]`); not a team administrator → `TeamAdminRequired`; a self-hosted server answers 404 → `InternalError` |
+| `user.client_applications.get(client_application_id)` | `ClientApplicationDetail` | GET `/v1/client-applications/{client_application_id}`; the application with its `grants` (`[]` when none); an id that is not an integer raises `TypeError` before any request; 404 → `ClientApplicationNotFound` (also for another team's application); revoked applications can be read |
+| `user.client_applications.grant(client_application_id, agent_id)` | `ClientApplicationGrant` | POST `/v1/client-applications/{client_application_id}/grants`; the agent must be yours, in the application's team and published; the new grant has the three session switches off and `session_process_view="show"`; 404 → `ClientApplicationNotFound` (also for a revoked application) or `AgentNotFound`; 409 → `AgentNotPublished`, `ClientApplicationGrantExists` or `ClientApplicationGrantOwnerMismatch`; not idempotent: after a timeout call `get()` before sending it again |
+| `user.client_applications.revoke_grant(client_application_id, grant_id)` | `None` | DELETE `/v1/client-applications/{client_application_id}/grants/{grant_id}`; the server answers 204 with no body, any other success status raises `MalformedResponse`; 404 → `ClientApplicationNotFound` or `ClientApplicationGrantNotFound` (also when the grant is already gone) |
+| `user.client_applications.update_grant(client_application_id, grant_id, *, session_file_uploads_enabled=..., session_conversation_history_enabled=..., session_voice_enabled=..., session_process_view=...)` | `ClientApplicationGrant` | PATCH `/v1/client-applications/{client_application_id}/grants/{grant_id}`; only the arguments you pass are sent; none accepts `None` and passing none at all is refused, both → `InvalidInput` (422); `session_process_view` is `"show"`, `"collapsed"` or `"hidden"`; sending the same arguments again is safe; 404 → `ClientApplicationNotFound` or `ClientApplicationGrantNotFound` |
 | `user.close()` / `with ... as user` | — | release the connection pool |
 
 ### `AgentClient` — runtime surface

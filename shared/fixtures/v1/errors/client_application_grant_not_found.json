@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "client_application_grant_not_found",
+    "message": "Client application grant not found"
+  }
+}

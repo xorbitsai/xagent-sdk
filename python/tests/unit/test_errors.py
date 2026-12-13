@@ -16,8 +16,13 @@ import pytest
 from xagent_sdk import (
     AgentForbidden,
     AgentNotFound,
+    AgentNotPublished,
     AgentToolsUnconfigured,
     APIKeyNotFound,
+    ClientApplicationGrantExists,
+    ClientApplicationGrantNotFound,
+    ClientApplicationGrantOwnerMismatch,
+    ClientApplicationNotFound,
     ConnectorForbidden,
     ConnectorInUse,
     ConnectorNameConflict,
@@ -40,6 +45,7 @@ from xagent_sdk import (
     TaskBusy,
     TaskNotCancellable,
     TaskNotFound,
+    TeamAdminRequired,
     TemplateNotFound,
     TemporarilyUnavailable,
     TransportNotSupported,
@@ -256,6 +262,20 @@ class TestFromResponseStableCodes:
             (409, "connector_would_be_deleted", ConnectorWouldBeDeleted),
             (400, "model_not_assignable", ModelNotAssignable),
             (409, "agent_tools_unconfigured", AgentToolsUnconfigured),
+            (404, "client_application_not_found", ClientApplicationNotFound),
+            (
+                404,
+                "client_application_grant_not_found",
+                ClientApplicationGrantNotFound,
+            ),
+            (409, "client_application_grant_exists", ClientApplicationGrantExists),
+            (
+                409,
+                "client_application_grant_owner_mismatch",
+                ClientApplicationGrantOwnerMismatch,
+            ),
+            (409, "agent_not_published", AgentNotPublished),
+            (403, "team_admin_required", TeamAdminRequired),
         ],
     )
     def test_envelope_maps_to_subclass(

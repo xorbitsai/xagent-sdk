@@ -325,6 +325,62 @@ class AgentForbidden(XAgentError):
     """
 
 
+class ClientApplicationNotFound(XAgentError):
+    """HTTP 404, code ``client_application_not_found``.
+
+    Raised by ``UserClient.client_applications.get()``, ``grant()``,
+    ``revoke_grant()`` and ``update_grant()`` when the client application
+    does not exist or belongs to another team, and when a write
+    (``grant()``, ``revoke_grant()``, ``update_grant()``) targets one that
+    has been revoked.
+    """
+
+
+class ClientApplicationGrantNotFound(XAgentError):
+    """HTTP 404, code ``client_application_grant_not_found``.
+
+    Raised by ``UserClient.client_applications.revoke_grant()`` and
+    ``update_grant()`` when the grant does not exist or belongs to another
+    client application, including a grant that was already removed.
+    """
+
+
+class ClientApplicationGrantExists(XAgentError):
+    """HTTP 409, code ``client_application_grant_exists``.
+
+    Raised by ``UserClient.client_applications.grant()`` when the agent is
+    already granted to the client application. After a timeout and a resend
+    it can mean the first call succeeded; read the application with
+    ``get()`` to find the grant.
+    """
+
+
+class ClientApplicationGrantOwnerMismatch(XAgentError):
+    """HTTP 409, code ``client_application_grant_owner_mismatch``.
+
+    Raised by ``UserClient.client_applications.grant()`` when the client
+    application already holds an agent with a different owner: all agents
+    granted to one client application must share a single owner.
+    """
+
+
+class AgentNotPublished(XAgentError):
+    """HTTP 409, code ``agent_not_published``.
+
+    Raised by ``UserClient.client_applications.grant()`` when the agent is
+    not published yet. Publishing is done in the web app; grant the agent
+    again afterwards.
+    """
+
+
+class TeamAdminRequired(XAgentError):
+    """HTTP 403, code ``team_admin_required``.
+
+    Raised by every ``UserClient.client_applications`` method when the key
+    holder is not an administrator of a team, or is not in any team.
+    """
+
+
 class ConnectorUnavailable(XAgentError):
     """HTTP 409, code ``connector_unavailable``.
 
@@ -529,6 +585,17 @@ class MalformedResponse(XAgentError):
     ``ConnectorForbidden`` while the team still shares the connector) if the
     first call went through, and a retried ``create()`` raises
     ``ConnectorNameConflict``.
+
+    ``UserClient.client_applications.list()`` and ``get()`` raise it in the
+    same three cases, and ``list()`` never folds a wrong-shaped body into an
+    empty list. ``grant()`` and ``update_grant()`` raise it in the same three
+    cases as well, and also when a 200 body does not match the expected
+    shape; the server may already have stored the write by then.
+    ``update_grant()`` can be repeated safely; after ``grant()`` raises it,
+    call ``get()`` first, because a repeated ``grant()`` raises
+    ``ClientApplicationGrantExists`` if the first call went through.
+    ``revoke_grant()`` raises it when the response status is not the 204 the
+    server sends, carrying that status on ``http_status``.
 
     ``TaskInfo.parsed()`` and ``RunResult.parsed()`` raise it when the
     structured result fields break the server's contract: a ``"ready"``
@@ -811,6 +878,12 @@ _CODE_MAP: dict[str, type[XAgentError]] = {
     "model_not_assignable": ModelNotAssignable,
     "agent_tools_unconfigured": AgentToolsUnconfigured,
     "agent_forbidden": AgentForbidden,
+    "client_application_not_found": ClientApplicationNotFound,
+    "client_application_grant_not_found": ClientApplicationGrantNotFound,
+    "client_application_grant_exists": ClientApplicationGrantExists,
+    "client_application_grant_owner_mismatch": ClientApplicationGrantOwnerMismatch,
+    "agent_not_published": AgentNotPublished,
+    "team_admin_required": TeamAdminRequired,
 }
 
 

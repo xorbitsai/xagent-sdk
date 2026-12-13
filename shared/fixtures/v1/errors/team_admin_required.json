@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "team_admin_required",
+    "message": "This personal API key's owner is not an admin of a team."
+  }
+}

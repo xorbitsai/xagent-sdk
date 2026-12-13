@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "client_application_not_found",
+    "message": "Client application not found"
+  }
+}
