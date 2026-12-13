@@ -377,7 +377,8 @@ class TeamAdminRequired(XAgentError):
     """HTTP 403, code ``team_admin_required``.
 
     Raised by every ``UserClient.client_applications`` method when the key
-    holder is not an administrator of a team, or is not in any team.
+    holder is not an administrator of a team, or is not in any team. A
+    platform administrator's key raises ``InvalidAPIKey`` instead.
     """
 
 

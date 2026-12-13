@@ -37,21 +37,33 @@ if TYPE_CHECKING:
 _ClientApplicationList = list[ClientApplication]
 
 
+def _integer_id(value: int) -> int:
+    """Return ``value`` as an id, or raise ``TypeError`` before a request is sent.
+
+    ``operator.index`` refuses strings and floats but accepts a ``bool``,
+    because ``bool`` is a subclass of ``int``: ``True`` would become id 1
+    and ``False`` id 0. A ``bool`` is therefore refused first.
+    """
+    if isinstance(value, bool):
+        raise TypeError(f"an id must be an integer, not {type(value).__name__}")
+    return operator.index(value)
+
+
 def _application_path(client_application_id: int) -> str:
     """The URL path of one client application.
 
     The id must be an integer: the server decodes ``%2F`` back into ``/``
     before routing, so a string such as ``"5/grants"`` would reach another
-    endpoint even after encoding. Anything that is not an integer raises
-    ``TypeError`` before a request is sent.
+    endpoint even after encoding. Anything that is not an integer, and a
+    ``bool``, raises ``TypeError`` before a request is sent.
     """
-    index = quote(str(operator.index(client_application_id)), safe="")
+    index = quote(str(_integer_id(client_application_id)), safe="")
     return f"/v1/client-applications/{index}"
 
 
 def _grant_path(client_application_id: int, grant_id: int) -> str:
     """The URL path of one grant of a client application (same id rules)."""
-    index = quote(str(operator.index(grant_id)), safe="")
+    index = quote(str(_integer_id(grant_id)), safe="")
     return f"{_application_path(client_application_id)}/grants/{index}"
 
 
@@ -127,8 +139,8 @@ class ClientApplicationsAPI:
         agent is granted yet.
 
         Raises:
-            TypeError: ``client_application_id`` is not an integer; raised
-                before any request is sent.
+            TypeError: ``client_application_id`` is not an integer or is a
+                ``bool``; raised before any request is sent.
             ClientApplicationNotFound: the application does not exist or
                 belongs to another team.
             TeamAdminRequired: the key holder is not a team administrator.
@@ -165,8 +177,8 @@ class ClientApplicationsAPI:
         ``get()`` before sending it again.
 
         Raises:
-            TypeError: an id is not an integer; raised before any request is
-                sent.
+            TypeError: an id is not an integer or is a ``bool``; raised
+                before any request is sent.
             ClientApplicationNotFound: the application does not exist,
                 belongs to another team, or is revoked.
             AgentNotFound: the agent does not exist, belongs to another team,
@@ -187,7 +199,7 @@ class ClientApplicationsAPI:
                 exist.
         """
         path = _application_path(client_application_id) + "/grants"
-        body: dict[str, Any] = {"target_id": operator.index(agent_id)}
+        body: dict[str, Any] = {"target_id": _integer_id(agent_id)}
         resp = self._client._request("POST", path, json=body)
         return _parse_client_application_grant_write(
             _json_body(resp, "client application grant"),
@@ -205,8 +217,8 @@ class ClientApplicationsAPI:
         a grant that is already gone raises ``ClientApplicationGrantNotFound``.
 
         Raises:
-            TypeError: an id is not an integer; raised before any request is
-                sent.
+            TypeError: an id is not an integer or is a ``bool``; raised
+                before any request is sent.
             ClientApplicationNotFound: the application does not exist,
                 belongs to another team, or is revoked.
             ClientApplicationGrantNotFound: the grant does not exist or
@@ -254,8 +266,8 @@ class ClientApplicationsAPI:
         after a timeout is safe.
 
         Raises:
-            TypeError: an id is not an integer; raised before any request is
-                sent.
+            TypeError: an id is not an integer or is a ``bool``; raised
+                before any request is sent.
             ClientApplicationNotFound: the application does not exist,
                 belongs to another team, or is revoked.
             ClientApplicationGrantNotFound: the grant does not exist or

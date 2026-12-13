@@ -545,7 +545,10 @@ class SessionProcessView(StrEnum):
     """How a chat window draws the steps of a run for one grant.
 
     ``SHOW`` draws the steps, ``COLLAPSED`` draws them folded by default and
-    ``HIDDEN`` draws none. It only changes how the chat window looks.
+    ``HIDDEN`` draws none. It only changes how the chat window looks. These
+    are the only three values; if the server ever sends another,
+    ``client_applications.get()``, ``grant()`` and ``update_grant()`` raise
+    ``MalformedResponse`` and the SDK must be upgraded.
     """
 
     SHOW = "show"

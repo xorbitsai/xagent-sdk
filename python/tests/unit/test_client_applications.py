@@ -206,6 +206,10 @@ class TestNonIntegerIds:
             lambda c: c.revoke_grant(7, "1"),
             lambda c: c.update_grant("7", 1, session_voice_enabled=True),
             lambda c: c.update_grant(7, 1.0, session_voice_enabled=True),
+            lambda c: c.get(True),
+            lambda c: c.grant(7, True),
+            lambda c: c.revoke_grant(7, False),
+            lambda c: c.update_grant(7, True, session_voice_enabled=True),
         ],
     )
     def test_a_non_integer_id_raises_before_any_request(
@@ -433,6 +437,17 @@ class TestStrictParsing:
             _CALLS[method](c)
         assert "the server accepted the request" in exc.value.message
 
+    @pytest.mark.parametrize("method", ["grant", "update_grant"])
+    def test_write_with_an_unknown_process_view(self, method: str) -> None:
+        body = _grant_body()
+        body["session_process_view"] = "verbose"
+        with (
+            _make_user(lambda req: httpx.Response(200, json=body)) as c,
+            pytest.raises(MalformedResponse) as exc,
+        ):
+            _CALLS[method](c)
+        assert "session_process_view" in exc.value.message
+
 
 # (status, response keyword arguments, expected ``http_status``): a 200
 # that is not JSON is a protocol failure without a status; every other
@@ -483,6 +498,19 @@ class TestUnexpectedResponses:
 
 _ERROR_CASES: list[Any] = [
     ("get", 404, "client_application_not_found", ClientApplicationNotFound),
+    ("grant", 404, "client_application_not_found", ClientApplicationNotFound),
+    (
+        "revoke_grant",
+        404,
+        "client_application_not_found",
+        ClientApplicationNotFound,
+    ),
+    (
+        "update_grant",
+        404,
+        "client_application_not_found",
+        ClientApplicationNotFound,
+    ),
     (
         "update_grant",
         404,
