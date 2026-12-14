@@ -253,17 +253,17 @@ class AgentsAPI:
         have at most 20 entries unless it has no more entries than the stored
         list.
 
-        A new ``allowed_domains`` entry, with whitespace at both ends removed and
-        in lower case, must be at most 253 characters and be ``"*"`` (any
-        website), a host name, or an IPv6 address in brackets written in
-        hexadecimal without a zone (``%`` suffix) and not IPv4-mapped, each with
-        an optional port from 1 to 65535 written without a leading zero: for
-        example ``"example.com"``, which also
-        allows its subdomains, ``"localhost:3000"`` or ``"[::1]:8080"``. Do not
-        write ``https://`` or a path. An entry without a port only matches a page
-        served on the default port of its scheme. A host whose
-        last label is all digits, or ``0x`` and hexadecimal digits, must be an
-        IPv4 address in canonical dotted form, such as ``"127.0.0.1"`` (not
+        A new ``allowed_domains`` entry must be at most 253 characters as sent,
+        whitespace included. With whitespace at both ends removed and in lower
+        case, it must be ``"*"`` (any website), a host name, or an IPv6
+        address in brackets written in hexadecimal without a zone (``%``
+        suffix) and not IPv4-mapped, each with an optional port from 1 to
+        65535 written without a leading zero: for example ``"example.com"``,
+        which also allows its subdomains, ``"localhost:3000"`` or
+        ``"[::1]:8080"``. Do not write ``https://`` or a path. An entry without
+        a port only matches a page served on the default port of its scheme. A
+        host whose last label is all digits, or ``0x`` and hexadecimal digits,
+        must be an IPv4 address in canonical dotted form, such as ``"127.0.0.1"`` (not
         ``"127.1"`` or ``"01.2.3.4"``), and an entry that is exactly ``"null"`` is
         refused. A new entry is stored in that normalized form. The list may have at
         most 100 entries unless it has no more entries than the stored list. An empty
