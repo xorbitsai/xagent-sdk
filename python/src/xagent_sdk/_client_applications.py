@@ -428,6 +428,9 @@ class ClientApplicationWebhooksAPI:
     A revoked application can still be read: ``list()`` and
     ``list_deliveries()`` work on it, and every other method raises
     ``ClientApplicationNotFound``.
+
+    Creating a subscription, changing it (including enabling it) and
+    verifying its address are not in this SDK yet; do them in the web app.
     """
 
     def __init__(self, client: "UserClient") -> None:
@@ -593,12 +596,15 @@ class ClientApplicationWebhooksAPI:
         -- queue every delivery that needs attention again.
 
         Queues the deliveries of the subscription whose state is
-        ``WebhookDeliveryState.NEEDS_ATTENTION``, one batch at a time, and
-        returns the number it queued this time. When the result is greater
-        than 0 there may be more; call it again until it returns 0.
+        ``WebhookDeliveryState.NEEDS_ATTENTION`` again, up to 500 per call,
+        and returns how many it queued. Call it again only when it returned
+        500; fewer means it queued every delivery that needed attention when
+        it ran.
 
-        Sending it again is safe: it only queues deliveries that still need
-        attention.
+        Fix the receiver before you call it. A queued delivery that fails
+        again goes back to ``NEEDS_ATTENTION``, so calling it again while the
+        receiver still fails sends the same events again, and each failure
+        counts toward the platform disabling the subscription.
 
         Raises:
             TypeError: an id is not an integer or is a ``bool``; raised
@@ -616,11 +622,11 @@ class ClientApplicationWebhooksAPI:
                 platform administrator.
             MalformedResponse: the response status is not 200, the body is
                 not JSON, or it does not carry the number retried. The
-                deliveries may already be queued; repeating the call is
-                safe.
+                deliveries may already be queued; calling it again queues
+                only the deliveries in ``NEEDS_ATTENTION`` at that moment.
         """
         path = _webhook_path(client_application_id, webhook_id) + "/retry-attention"
         resp = self._client._request("POST", path)
         return _parse_webhook_retry_attention(
-            _json_body(resp, "webhook delivery retry")
+            _json_body(resp, "webhook retry-attention")
         )

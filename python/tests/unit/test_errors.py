@@ -340,7 +340,7 @@ def _envelope_resp(error: dict[str, object], status: int = 409) -> httpx.Respons
 
 
 class TestFromResponseReason:
-    def test_the_top_level_reason_is_read(self) -> None:
+    def test_error_reason_is_read(self) -> None:
         err = from_response(
             _envelope_resp(
                 {
@@ -376,7 +376,7 @@ class TestFromResponseReason:
         )
         assert err.reason is None
 
-    def test_details_reason_and_top_level_reason_are_not_copied(self) -> None:
+    def test_details_reason_and_error_reason_are_not_copied(self) -> None:
         only_details = from_response(
             _envelope_resp(
                 {

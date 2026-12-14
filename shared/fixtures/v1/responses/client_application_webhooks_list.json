@@ -57,5 +57,24 @@
     "created_by_user_id": 11,
     "created_at": "2026-11-21T09:00:00Z",
     "updated_at": "2026-11-21T09:00:00Z"
+  },
+  {
+    "id": 14,
+    "client_application_id": 7,
+    "url": "https://hooks.example.com/third",
+    "enabled": true,
+    "awaiting_verification": false,
+    "verification": null,
+    "event_types": [
+      "response_completed"
+    ],
+    "description": "Orders",
+    "disabled_reason": null,
+    "consecutive_failures": 0,
+    "last_delivery_at": "2026-11-22T10:00:00Z",
+    "last_failure_at": null,
+    "created_by_user_id": null,
+    "created_at": "2026-11-22T08:00:00Z",
+    "updated_at": "2026-11-22T08:05:00Z"
   }
 ]

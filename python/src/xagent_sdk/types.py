@@ -681,12 +681,13 @@ class WebhookVerificationStatus(StrEnum):
 
 
 class WebhookDisabledReason(StrEnum):
-    """Why the platform disabled a webhook subscription.
+    """The values of ``ClientApplicationWebhook.disabled_reason`` known to
+    this SDK.
 
-    ``DELIVERY_FAILURES`` means too many deliveries in a row failed. This is
-    the only value; if the server ever sends another, the methods that
-    return subscriptions raise ``MalformedResponse`` and the SDK must be
-    upgraded.
+    ``DELIVERY_FAILURES`` means the platform disabled the subscription
+    because too many deliveries in a row failed. The field itself is a plain
+    ``str`` and is never converted to this class, so a reason a later server
+    adds reaches you unchanged; compare with ``==``.
     """
 
     DELIVERY_FAILURES = "delivery_failures"
@@ -739,8 +740,11 @@ class ClientApplicationWebhook:
     is still the old address, events still go to it, and the new address is
     ``verification.url``.
 
-    ``disabled_reason`` is ``WebhookDisabledReason.DELIVERY_FAILURES`` when
-    the platform disabled the subscription because deliveries kept failing;
+    ``disabled_reason`` says why the platform disabled the subscription, and
+    is ``None`` when it did not. It is a plain string, returned as sent: today
+    the only value is ``"delivery_failures"``
+    (``WebhookDisabledReason.DELIVERY_FAILURES``), sent when deliveries kept
+    failing, and a reason added later does not make parsing fail.
     ``consecutive_failures`` counts the failures in a row.
 
     ``event_types`` lists the events sent to the address. Today they are
@@ -757,7 +761,7 @@ class ClientApplicationWebhook:
     verification: WebhookVerification | None
     event_types: list[str]
     description: str | None
-    disabled_reason: WebhookDisabledReason | None
+    disabled_reason: str | None
     consecutive_failures: int
     last_delivery_at: datetime | None
     last_failure_at: datetime | None
@@ -1496,9 +1500,10 @@ def _validate_write(adapter: TypeAdapter[T], data: Any, what: str) -> T:
     it is and write nothing; ``mcp_servers.create()`` is not (a
     repeat gets ``ConnectorNameConflict``).
     ``agents.add_key()`` is not safe to resend: a second call adds another
-    key. ``client_applications.webhooks.retry_attention()`` can be resent
-    (it only queues the deliveries that still need attention), while a
-    resent ``client_applications.webhooks.retry_delivery()`` gets
+    key. A resent ``client_applications.webhooks.retry_attention()`` queues
+    only the deliveries in ``NEEDS_ATTENTION`` at that moment (fix the
+    receiver before resending it), while a resent
+    ``client_applications.webhooks.retry_delivery()`` gets
     ``WebhookStateConflict`` (``delivery_not_retryable``), which shows that
     the first call took effect. ``client_applications.update()`` and
     ``client_applications.update_grant()`` can be resent;
@@ -1547,6 +1552,23 @@ def _validate_read(adapter: TypeAdapter[T], data: Any, what: str) -> T:
             f"{what} response did not match the expected shape ({fields})",
             http_status=None,
         ) from exc
+
+
+def _parse_bare_list(adapter: TypeAdapter[list[T]], data: Any, what: str) -> list[T]:
+    """Parse a bare JSON array strictly, or raise ``MalformedResponse``.
+
+    A body that is not an array, or any entry that does not match, raises
+    ``MalformedResponse``: an empty list is a real answer, and a proxy's
+    error page must not be reported as one. ``what`` names the list in the
+    message either way.
+    """
+    if not isinstance(data, list):
+        raise MalformedResponse(
+            "malformed_response",
+            f"expected a JSON array for {what}, got {type(data).__name__}",
+            http_status=None,
+        )
+    return _validate_read(adapter, data, what)
 
 
 def _parse_user_principal(data: Any) -> UserPrincipal:
@@ -1921,14 +1943,7 @@ def _parse_client_application_list(data: Any) -> list[ClientApplication]:
     ``MalformedResponse``: an empty list is a real answer ("no client
     applications"), and a proxy's error page must not be reported as one.
     """
-    if not isinstance(data, list):
-        raise MalformedResponse(
-            "malformed_response",
-            "expected a JSON array for client application list, "
-            f"got {type(data).__name__}",
-            http_status=None,
-        )
-    return _validate_read(
+    return _parse_bare_list(
         _CLIENT_APPLICATION_LIST_ADAPTER, data, "client application list"
     )
 
@@ -1957,27 +1972,15 @@ def _parse_webhook_list(data: Any) -> list[ClientApplicationWebhook]:
     ``MalformedResponse``: an empty list is a real answer ("no
     subscriptions"), and a proxy's error page must not be reported as one.
     """
-    if not isinstance(data, list):
-        raise MalformedResponse(
-            "malformed_response",
-            "expected a JSON array for webhook subscription list, "
-            f"got {type(data).__name__}",
-            http_status=None,
-        )
-    return _validate_read(_WEBHOOK_LIST_ADAPTER, data, "webhook subscription list")
+    return _parse_bare_list(_WEBHOOK_LIST_ADAPTER, data, "webhook subscription list")
 
 
 def _parse_webhook_delivery_list(data: Any) -> list[WebhookDelivery]:
     """Parse the bare array returned by the webhook delivery list strictly
     (same rules as ``_parse_webhook_list``)."""
-    if not isinstance(data, list):
-        raise MalformedResponse(
-            "malformed_response",
-            "expected a JSON array for webhook delivery list, "
-            f"got {type(data).__name__}",
-            http_status=None,
-        )
-    return _validate_read(_WEBHOOK_DELIVERY_LIST_ADAPTER, data, "webhook delivery list")
+    return _parse_bare_list(
+        _WEBHOOK_DELIVERY_LIST_ADAPTER, data, "webhook delivery list"
+    )
 
 
 def _parse_webhook_delivery_write(data: Any, what: str) -> WebhookDelivery:
@@ -1986,7 +1989,7 @@ def _parse_webhook_delivery_write(data: Any, what: str) -> WebhookDelivery:
 
 def _parse_webhook_retry_attention(data: Any) -> int:
     return _validate_write(
-        _WEBHOOK_RETRY_ATTENTION_ADAPTER, data, "webhook delivery retry"
+        _WEBHOOK_RETRY_ATTENTION_ADAPTER, data, "webhook retry-attention"
     ).retried
 
 

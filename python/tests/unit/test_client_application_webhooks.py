@@ -230,13 +230,29 @@ class TestFixtureParsing:
     def test_list(self) -> None:
         with _make_user(lambda req: httpx.Response(200, json=_hooks_body())) as c:
             hooks = c.client_applications.webhooks.list(7)
-        assert [type(h) for h in hooks] == [ClientApplicationWebhook] * 2
-        first, second = hooks
-        assert first.disabled_reason is WebhookDisabledReason.DELIVERY_FAILURES
+        assert [type(h) for h in hooks] == [ClientApplicationWebhook] * 3
+        first, second, third = hooks
+        assert [h.id for h in hooks] == [12, 13, 14]
+        assert [h.client_application_id for h in hooks] == [7, 7, 7]
+        assert [h.url for h in hooks] == [
+            "https://hooks.example.com/xagent",
+            "https://hooks.example.com/second",
+            "https://hooks.example.com/third",
+        ]
+        assert [h.enabled for h in hooks] == [False, False, True]
+        assert [h.awaiting_verification for h in hooks] == [False, True, False]
+        assert [h.consecutive_failures for h in hooks] == [12, 0, 0]
+        assert [h.disabled_reason for h in hooks] == ["delivery_failures", None, None]
+        assert type(first.disabled_reason) is str
+        assert first.disabled_reason == WebhookDisabledReason.DELIVERY_FAILURES
+        assert [h.description for h in hooks] == ["Help center", None, "Orders"]
+        assert [h.created_by_user_id for h in hooks] == [11, 11, None]
+        assert [h.verification is None for h in hooks] == [False, False, True]
+        assert [h.last_delivery_at is None for h in hooks] == [False, True, False]
+        assert [h.last_failure_at is None for h in hooks] == [False, True, True]
         assert first.verification is not None
         assert first.verification.purpose is WebhookVerificationPurpose.URL_CHANGE
         assert first.verification.status is WebhookVerificationStatus.EXPIRED
-        assert second.disabled_reason is None
         assert second.verification is not None
         assert second.verification.purpose is WebhookVerificationPurpose.CREATE
         assert second.verification.status is WebhookVerificationStatus.PENDING
@@ -245,8 +261,7 @@ class TestFixtureParsing:
         assert first.created_at.tzinfo is not None
         assert isinstance(first.verification.expires_at, datetime)
         assert first.event_types == ["response_completed", "response_failed"]
-        assert second.description is None
-        assert second.last_delivery_at is None
+        assert third.event_types == ["response_completed"]
 
     def test_list_deliveries(self) -> None:
         with _make_user(lambda req: httpx.Response(200, json=_deliveries_body())) as c:
@@ -287,6 +302,24 @@ class TestStrictParsing:
             ):
                 call(c.client_applications.webhooks)
 
+    @pytest.mark.parametrize(
+        ("method", "what"),
+        [
+            ("list", "webhook subscription list"),
+            ("list_deliveries", "webhook delivery list"),
+        ],
+    )
+    @pytest.mark.parametrize(("body", "got"), [({"id": 1}, "dict"), ("text", "str")])
+    def test_a_list_body_that_is_not_an_array_names_the_list(
+        self, method: str, what: str, body: object, got: str
+    ) -> None:
+        with (
+            _make_user(lambda req: httpx.Response(200, json=body)) as c,
+            pytest.raises(MalformedResponse) as exc,
+        ):
+            _CALLS[method](c)
+        assert exc.value.message == f"expected a JSON array for {what}, got {got}"
+
     def test_a_subscription_missing_a_field_names_the_field(self) -> None:
         body = _hooks_body()
         del body[1]["awaiting_verification"]
@@ -303,7 +336,7 @@ class TestStrictParsing:
         [
             (("verification", "purpose"), "other"),
             (("verification", "status"), "stale"),
-            (("disabled_reason",), "manual"),
+            (("disabled_reason",), 5),
             (("consecutive_failures",), []),
             (("verification",), []),
         ],
@@ -328,6 +361,14 @@ class TestStrictParsing:
         with _make_user(lambda req: httpx.Response(200, json=body)) as c:
             hooks = c.client_applications.webhooks.list(7)
         assert hooks[0].event_types == ["response_completed", "future_event"]
+
+    def test_a_disabled_reason_the_sdk_does_not_know_passes_through(self) -> None:
+        body = _hooks_body()
+        body[0]["disabled_reason"] = "manual"
+        with _make_user(lambda req: httpx.Response(200, json=body)) as c:
+            hooks = c.client_applications.webhooks.list(7)
+        assert [h.id for h in hooks] == [12, 13, 14]
+        assert hooks[0].disabled_reason == "manual"
 
     def test_a_delivery_state_that_is_not_allowed(self) -> None:
         body = _deliveries_body()
@@ -373,6 +414,7 @@ class TestStrictParsing:
         ):
             c.client_applications.webhooks.retry_attention(7, 12)
         assert "the server accepted the request" in exc.value.message
+        assert exc.value.message.startswith("webhook retry-attention response")
 
 
 # (status, response keyword arguments, expected ``http_status``): a 200
@@ -421,6 +463,21 @@ class TestUnexpectedResponses:
             c.client_applications.webhooks.delete(7, 12)
         assert exc.value.http_status == status
 
+    @pytest.mark.parametrize(
+        ("method", "label"),
+        [
+            ("retry_delivery", "webhook delivery retry"),
+            ("retry_attention", "webhook retry-attention"),
+        ],
+    )
+    def test_the_retry_methods_name_themselves(self, method: str, label: str) -> None:
+        with (
+            _make_user(lambda req: httpx.Response(202, json={})) as c,
+            pytest.raises(MalformedResponse) as exc,
+        ):
+            _CALLS[method](c)
+        assert exc.value.message == f"expected HTTP 200 for {label}, got 202"
+
 
 def _conflict_body(reason: str) -> dict[str, Any]:
     body = error_envelope("webhook_state_conflict")
@@ -430,9 +487,33 @@ def _conflict_body(reason: str) -> dict[str, Any]:
 
 _ERROR_CASES: list[Any] = [
     ("list", 404, "client_application_not_found", ClientApplicationNotFound),
+    ("delete", 404, "client_application_not_found", ClientApplicationNotFound),
+    (
+        "list_deliveries",
+        404,
+        "client_application_not_found",
+        ClientApplicationNotFound,
+    ),
+    (
+        "retry_delivery",
+        404,
+        "client_application_not_found",
+        ClientApplicationNotFound,
+    ),
+    (
+        "retry_attention",
+        404,
+        "client_application_not_found",
+        ClientApplicationNotFound,
+    ),
     ("list", 403, "team_admin_required", TeamAdminRequired),
+    ("delete", 403, "team_admin_required", TeamAdminRequired),
+    ("list_deliveries", 403, "team_admin_required", TeamAdminRequired),
+    ("retry_delivery", 403, "team_admin_required", TeamAdminRequired),
+    ("retry_attention", 403, "team_admin_required", TeamAdminRequired),
     ("delete", 404, "webhook_not_found", WebhookNotFound),
     ("list_deliveries", 404, "webhook_not_found", WebhookNotFound),
+    ("retry_delivery", 404, "webhook_not_found", WebhookNotFound),
     (
         "retry_delivery",
         404,

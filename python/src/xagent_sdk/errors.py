@@ -26,12 +26,14 @@ class XAgentError(Exception):
             None. ``0`` means the request can be retried at once, which is
             different from None (no advice), so test it with
             ``is not None``. Dates and other header forms are not read.
-        reason: the ``reason`` member of the V1 error envelope
-            (``{"error": {"code", "reason", "message"}}``), which a code
-            that covers several states sends to say which one; None when the
-            server sent none, sent one that is not a string, or the error did
-            not come from a V1 error envelope. Today only
-            ``webhook_state_conflict`` (``WebhookStateConflict``) sends it.
+        reason: ``error.reason`` in the V1 error envelope
+            (``{"error": {"code", "reason", "message"}}``), next to ``code``
+            and ``message``. A code that covers several states may send it
+            to say which one; the values depend on the code, and the ones
+            this SDK knows are listed on the exception class, such as
+            ``WebhookStateConflict``. Treat any other value as unknown. None
+            when the server sent none, sent one that is not a string, or the
+            error did not come from a V1 error envelope.
             It is not ``details["reason"]``: some codes, such as the
             connector errors, carry a reason inside ``details`` instead. The
             two come from different places in the response and the SDK never
@@ -424,7 +426,8 @@ class WebhookStateConflict(XAgentError):
     ``details["reason"]``) says which state it is:
 
     - ``subscription_disabled``: ``retry_delivery()`` or ``retry_attention()``
-      was called on a subscription that is disabled; enable it first.
+      was called on a subscription that is disabled; re-enable it in the web
+      app first.
     - ``delivery_not_retryable``: ``retry_delivery()`` was called on a
       delivery that does not need attention. This includes a repeat of a
       call that already succeeded.
@@ -658,8 +661,9 @@ class MalformedResponse(XAgentError):
     ``list_deliveries()`` never fold a wrong-shaped body into an empty list.
     ``retry_delivery()`` and ``retry_attention()`` also raise it when a 200
     body does not match the expected shape; the retry may already have been
-    queued by then. ``retry_attention()`` can be repeated safely, while a
-    repeated ``retry_delivery()`` raises ``WebhookStateConflict``
+    queued by then. A repeated ``retry_attention()`` queues only the
+    deliveries in ``NEEDS_ATTENTION`` at that moment, while a repeated
+    ``retry_delivery()`` raises ``WebhookStateConflict``
     (``delivery_not_retryable``) if the first call went through.
     ``delete()`` raises it when the response status is not the 204 the server
     sends, carrying that status on ``http_status``; the subscription may
@@ -966,8 +970,8 @@ def from_response(resp: httpx.Response) -> XAgentError:
 
     Recognizes:
       - V1 envelope: ``{"error": {"code": ..., "message": ...}}``, with an
-        optional top-level ``reason`` string, kept as ``reason`` (anything
-        that is not a string is dropped), and an
+        optional ``error.reason`` string next to ``code`` and ``message``,
+        kept as ``reason`` (anything that is not a string is dropped), and an
         optional ``details`` object that is kept on the exception (a
         ``details`` value that is not an object is dropped); the
         ``Retry-After`` response header is kept as ``retry_after`` when it
