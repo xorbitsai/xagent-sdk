@@ -737,3 +737,39 @@ class TestAgentSkills:
         assert result.skills == fixture["skills"]
         assert result.unresolved_for_caller == fixture["unresolved_for_caller"]
         assert result.unresolved_for_caller
+
+
+# Every method whose path comes from ``_agent_path``. ``True`` would
+# otherwise pass ``operator.index`` as id 1 and ``False`` as id 0.
+_AGENT_ID_CALLS: dict[str, Any] = {
+    "get": lambda a, i: a.get(i),
+    "update": lambda a, i: a.update(i, name="x"),
+    "list_assignable_models": lambda a, i: a.list_assignable_models(i),
+    "add_key": lambda a, i: a.add_key(i),
+    "publish": lambda a, i: a.publish(i),
+    "unpublish": lambda a, i: a.unpublish(i),
+    "get_connectors": lambda a, i: a.get_connectors(i),
+    "replace_connectors": lambda a, i: a.replace_connectors(
+        i, [], all_connectors=False
+    ),
+}
+
+
+class TestBoolAgentId:
+    @pytest.mark.parametrize("method", list(_AGENT_ID_CALLS))
+    @pytest.mark.parametrize("agent_id", [True, False])
+    def test_a_bool_agent_id_raises_before_any_request(
+        self, method: str, agent_id: bool
+    ) -> None:
+        calls: list[httpx.Request] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            calls.append(req)
+            return httpx.Response(200, json={})
+
+        with (
+            _make_user(handler) as c,
+            pytest.raises(TypeError, match="^an id must be an integer, not bool$"),
+        ):
+            _AGENT_ID_CALLS[method](c.agents, agent_id)
+        assert calls == []

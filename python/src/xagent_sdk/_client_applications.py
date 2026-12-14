@@ -15,12 +15,11 @@ This module is internal -- consumers reach it via
 user client and not re-exported from ``xagent_sdk.__init__``.
 """
 
-import operator
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
-from xagent_sdk._base import _json_body, _no_content
+from xagent_sdk._base import _integer_id, _json_body, _no_content
 from xagent_sdk._mcp_servers import _UNSET, _Unset
 from xagent_sdk.types import (
     ClientApplication,
@@ -54,18 +53,6 @@ _ClientApplicationList = list[ClientApplication]
 # The same holds for ``ClientApplicationWebhooksAPI.list()``.
 _WebhookList = list[ClientApplicationWebhook]
 _WebhookDeliveryList = list[WebhookDelivery]
-
-
-def _integer_id(value: int) -> int:
-    """Return ``value`` as an id, or raise ``TypeError`` before a request is sent.
-
-    ``operator.index`` refuses strings and floats but accepts a ``bool``,
-    because ``bool`` is a subclass of ``int``: ``True`` would become id 1
-    and ``False`` id 0. A ``bool`` is therefore refused first.
-    """
-    if isinstance(value, bool):
-        raise TypeError(f"an id must be an integer, not {type(value).__name__}")
-    return operator.index(value)
 
 
 def _application_path(client_application_id: int) -> str:

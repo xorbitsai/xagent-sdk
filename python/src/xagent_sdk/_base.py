@@ -23,6 +23,7 @@ attributes:
   sets it to that URL.
 """
 
+import operator
 import os
 from collections.abc import Mapping
 from types import TracebackType
@@ -53,6 +54,18 @@ def _resolve(
     if env is not None:
         return env
     return default
+
+
+def _integer_id(value: int) -> int:
+    """Return ``value`` as an id, or raise ``TypeError`` before a request is sent.
+
+    ``operator.index`` refuses strings and floats but accepts a ``bool``,
+    because ``bool`` is a subclass of ``int``: ``True`` would become id 1
+    and ``False`` id 0. A ``bool`` is therefore refused first.
+    """
+    if isinstance(value, bool):
+        raise TypeError(f"an id must be an integer, not {type(value).__name__}")
+    return operator.index(value)
 
 
 def _json_body(resp: httpx.Response, what: str, expected_status: int = 200) -> Any:

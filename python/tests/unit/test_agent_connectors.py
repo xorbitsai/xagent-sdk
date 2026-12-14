@@ -146,18 +146,6 @@ class TestRequestArguments:
             _id_calls(agent_id)[method](c)
         assert captured == []
 
-    def test_a_bool_agent_id_counts_as_an_integer(self) -> None:
-        # Documented: ``True`` and ``False`` are read as 1 and 0.
-        captured: list[httpx.Request] = []
-
-        def handler(req: httpx.Request) -> httpx.Response:
-            captured.append(req)
-            return httpx.Response(200, json=response(_FIXTURE))
-
-        with _make_user(handler) as c:
-            c.agents.get_connectors(True)
-        assert [r.url.raw_path for r in captured] == [b"/v1/agents/1/connectors"]
-
     def test_a_large_integer_agent_id_is_one_path_segment(self) -> None:
         captured: list[httpx.Request] = []
 

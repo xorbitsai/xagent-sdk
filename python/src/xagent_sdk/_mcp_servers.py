@@ -12,13 +12,12 @@ This module is internal -- consumers reach it via ``user_client.mcp_servers``
 """
 
 import math
-import operator
 from collections.abc import Mapping, Sequence
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
-from xagent_sdk._base import _json_body
+from xagent_sdk._base import _integer_id, _json_body
 from xagent_sdk.types import (
     McpServer,
     McpServerTools,
@@ -55,10 +54,10 @@ def _server_path(server_id: int) -> str:
 
     ``server_id`` must be an integer: the server decodes ``%2F`` back into
     ``/`` before routing, so a string such as ``"5/tools"`` would reach
-    another endpoint even after encoding. Anything that is not an integer
-    raises ``TypeError`` before a request is sent.
+    another endpoint even after encoding. Anything that is not an integer,
+    and a ``bool``, raises ``TypeError`` before a request is sent.
     """
-    return f"/v1/mcp-servers/{quote(str(operator.index(server_id)), safe='')}"
+    return f"/v1/mcp-servers/{quote(str(_integer_id(server_id)), safe='')}"
 
 
 class McpServersAPI:
@@ -109,8 +108,8 @@ class McpServersAPI:
         """``GET /v1/mcp-servers/{server_id}`` -- fetch one connector.
 
         Raises:
-            TypeError: ``server_id`` is not an integer; raised before any
-                request is sent.
+            TypeError: ``server_id`` is not an integer or is a ``bool``;
+                raised before any request is sent.
             ConnectorNotFound: the key holder cannot see a connector with
                 this id.
             InvalidAPIKey: the key is not accepted by the connector endpoints.
@@ -153,8 +152,8 @@ class McpServersAPI:
 
         Raises:
             ValueError: ``timeout`` is not a finite number greater than 0.
-            TypeError: ``server_id`` is not an integer; raised before any
-                request is sent.
+            TypeError: ``server_id`` is not an integer or is a ``bool``;
+                raised before any request is sent.
             ConnectorNotFound: the key holder cannot see a connector with
                 this id.
             TransportNotSupported: the connector's transport is not
@@ -320,8 +319,8 @@ class McpServersAPI:
         the connector in the meantime.
 
         Raises:
-            TypeError: ``server_id`` is not an integer; raised before any
-                request is sent.
+            TypeError: ``server_id`` is not an integer or is a ``bool``;
+                raised before any request is sent.
             ConnectorNotFound: the key holder cannot see a connector with
                 this id.
             ConnectorForbidden: the connector reaches the holder only
@@ -386,8 +385,8 @@ class McpServersAPI:
         deleted by a team administrator.
 
         Raises:
-            TypeError: ``server_id`` is not an integer; raised before any
-                request is sent.
+            TypeError: ``server_id`` is not an integer or is a ``bool``;
+                raised before any request is sent.
             ConnectorNotFound: the key holder cannot see a connector with
                 this id (including one already deleted).
             ConnectorNotEditable: the connector is a catalog app connection
@@ -421,8 +420,8 @@ class McpServersAPI:
         ``ConnectorUnavailable`` (``disabled``) for it.
 
         Raises:
-            TypeError: ``server_id`` is not an integer; raised before any
-                request is sent.
+            TypeError: ``server_id`` is not an integer or is a ``bool``;
+                raised before any request is sent.
             ConnectorNotFound: the key holder cannot see a connector with
                 this id. The switch may already have been changed when
                 another call removed the holder's link in the meantime.
@@ -461,8 +460,8 @@ class McpServersAPI:
         ``sse`` connector; otherwise use the web app).
 
         Raises:
-            TypeError: ``server_id`` is not an integer; raised before any
-                request is sent.
+            TypeError: ``server_id`` is not an integer or is a ``bool``;
+                raised before any request is sent.
             ConnectorNotFound: the key holder cannot see a connector with
                 this id.
             ConnectorForbidden: the server may return it when the holder is
@@ -522,8 +521,9 @@ class McpServersAPI:
         unshare is done.
 
         Raises:
-            TypeError: ``server_id`` is not an integer, or ``allow_delete``
-                is not a bool; raised before any request is sent.
+            TypeError: ``server_id`` is not an integer or is a ``bool``, or
+                ``allow_delete`` is not a bool; raised before any request is
+                sent.
             ConnectorNotFound: the key holder cannot see a connector with
                 this id.
             ConnectorForbidden: the caller is not a team admin

@@ -705,7 +705,7 @@ class TestListToolsTimeout:
 
 class TestServerIdPath:
     @pytest.mark.parametrize("method", list(_ID_CALLS))
-    @pytest.mark.parametrize("server_id", ["5/tools", "1", 1.0, None])
+    @pytest.mark.parametrize("server_id", ["5/tools", "1", 1.0, None, True, False])
     def test_an_id_that_is_not_an_integer_is_refused_before_sending(
         self, method: str, server_id: object
     ) -> None:

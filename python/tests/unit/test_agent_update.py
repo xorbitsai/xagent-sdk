@@ -294,12 +294,8 @@ class TestRequestBody:
         captured: list[httpx.Request] = []
         with _make_user(_capture(captured)) as c:
             c.agents.update(2**31 - 1, name="x")
-            c.agents.update(True, name="x")
-        assert [r.url.raw_path for r in captured] == [
-            b"/v1/agents/2147483647",
-            b"/v1/agents/1",
-        ]
-        assert [r.method for r in captured] == ["PATCH", "PATCH"]
+        assert [r.url.raw_path for r in captured] == [b"/v1/agents/2147483647"]
+        assert [r.method for r in captured] == ["PATCH"]
 
 
 class TestRefusedBeforeAnyRequest:
@@ -817,9 +813,8 @@ class TestAssignableModelsRoute:
         [
             (1, b"/v1/agents/1/assignable-models"),
             (2**31 - 1, b"/v1/agents/2147483647/assignable-models"),
-            (True, b"/v1/agents/1/assignable-models"),
         ],
-        ids=["one", "max", "bool"],
+        ids=["one", "max"],
     )
     def test_the_agent_id_goes_into_the_path_and_nothing_else_is_sent(
         self, agent_id: int, path: bytes
