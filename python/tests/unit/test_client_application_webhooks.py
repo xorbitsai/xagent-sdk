@@ -7,6 +7,7 @@ same canonical JSON a real server sends.
 
 import copy
 import json
+from collections import deque
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any, cast
@@ -17,16 +18,20 @@ import pytest
 from xagent_sdk import (
     ClientApplicationNotFound,
     ClientApplicationWebhook,
+    ClientApplicationWebhookSent,
     InternalError,
     InvalidInput,
     MalformedResponse,
+    RateLimited,
     TeamAdminRequired,
+    TemporarilyUnavailable,
     UserClient,
     WebhookDelivery,
     WebhookDeliveryNotFound,
     WebhookDeliveryState,
     WebhookDisabledReason,
     WebhookNotFound,
+    WebhookSendResult,
     WebhookStateConflict,
     WebhookVerificationPurpose,
     WebhookVerificationStatus,
@@ -46,6 +51,14 @@ def _make_user(handler: _Handler) -> UserClient:
         base_url="https://test.example",
         transport=httpx.MockTransport(handler),
     )
+
+
+def _sent_body() -> dict[str, Any]:
+    return copy.deepcopy(response("client_application_webhook_sent"))
+
+
+def _hook_body() -> dict[str, Any]:
+    return copy.deepcopy(response("client_application_webhook"))
 
 
 def _hooks_body() -> list[dict[str, Any]]:
@@ -71,6 +84,16 @@ def _delivery_body() -> dict[str, Any]:
 # unexpected-response tests below.
 _CALLS: dict[str, _Call] = {
     "list": lambda u: u.client_applications.webhooks.list(7),
+    "create": lambda u: u.client_applications.webhooks.create(
+        7, url="https://hooks.example.com/a", event_types=["message_sent"]
+    ),
+    "update": lambda u: u.client_applications.webhooks.update(
+        7, 12, description="Help center"
+    ),
+    "verify": lambda u: u.client_applications.webhooks.verify(7, 12, "abc"),
+    "resend_verification": lambda u: u.client_applications.webhooks.resend_verification(
+        7, 12
+    ),
     "delete": lambda u: u.client_applications.webhooks.delete(7, 12),
     "list_deliveries": lambda u: u.client_applications.webhooks.list_deliveries(7, 12),
     "retry_delivery": lambda u: u.client_applications.webhooks.retry_delivery(
@@ -80,6 +103,13 @@ _CALLS: dict[str, _Call] = {
 }
 _ROUTES: dict[str, tuple[str, bytes]] = {
     "list": ("GET", b"/v1/client-applications/7/webhooks"),
+    "create": ("POST", b"/v1/client-applications/7/webhooks"),
+    "update": ("PATCH", b"/v1/client-applications/7/webhooks/12"),
+    "verify": ("POST", b"/v1/client-applications/7/webhooks/12/verify"),
+    "resend_verification": (
+        "POST",
+        b"/v1/client-applications/7/webhooks/12/verification",
+    ),
     "delete": ("DELETE", b"/v1/client-applications/7/webhooks/12"),
     "list_deliveries": ("GET", b"/v1/client-applications/7/webhooks/12/deliveries"),
     "retry_delivery": (
@@ -93,6 +123,14 @@ _ROUTES: dict[str, tuple[str, bytes]] = {
 }
 _EXPECTED_BODIES: dict[str, object] = {
     "list": None,
+    "create": {
+        "url": "https://hooks.example.com/a",
+        "event_types": ["message_sent"],
+        "enabled": True,
+    },
+    "update": {"description": "Help center"},
+    "verify": {"challenge": "abc"},
+    "resend_verification": None,
     "delete": None,
     "list_deliveries": None,
     "retry_delivery": None,
@@ -102,6 +140,10 @@ _EXPECTED_BODIES: dict[str, object] = {
 # fixture.
 _OK: dict[str, tuple[int, str | None]] = {
     "list": (200, "client_application_webhooks_list"),
+    "create": (201, "client_application_webhook_sent"),
+    "update": (200, "client_application_webhook_sent"),
+    "verify": (200, "client_application_webhook"),
+    "resend_verification": (200, "client_application_webhook_sent"),
     "delete": (204, None),
     "list_deliveries": (200, "client_application_webhook_deliveries"),
     "retry_delivery": (200, "client_application_webhook_delivery"),
@@ -195,11 +237,269 @@ class TestListDeliveriesQuery:
         )
 
 
+def _create(user: UserClient, **kwargs: Any) -> ClientApplicationWebhookSent:
+    params: dict[str, Any] = {
+        "url": "https://hooks.example.com/a",
+        "event_types": ["message_sent"],
+    }
+    params.update(kwargs)
+    return user.client_applications.webhooks.create(7, **params)
+
+
+def _patch(user: UserClient, **kwargs: Any) -> ClientApplicationWebhookSent:
+    return user.client_applications.webhooks.update(7, 12, **kwargs)
+
+
+class TestCreateBody:
+    def test_the_default_body(self) -> None:
+        captured: list[httpx.Request] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            captured.append(req)
+            return httpx.Response(201, json=_sent_body())
+
+        with _make_user(handler) as c:
+            _create(c)
+        assert json.loads(captured[0].content) == {
+            "url": "https://hooks.example.com/a",
+            "event_types": ["message_sent"],
+            "enabled": True,
+        }
+
+    def test_description_and_enabled_are_sent_when_given(self) -> None:
+        captured: list[httpx.Request] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            captured.append(req)
+            return httpx.Response(201, json=_sent_body())
+
+        with _make_user(handler) as c:
+            _create(
+                c,
+                description="Help center",
+                enabled=False,
+                event_types=("message_sent", "response_failed"),
+            )
+        assert json.loads(captured[0].content) == {
+            "url": "https://hooks.example.com/a",
+            "event_types": ["message_sent", "response_failed"],
+            "enabled": False,
+            "description": "Help center",
+        }
+
+    def test_event_types_of_any_iterable_are_sent_as_a_json_array(self) -> None:
+        captured: list[httpx.Request] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            captured.append(req)
+            return httpx.Response(201, json=_sent_body())
+
+        with _make_user(handler) as c:
+            _create(c, event_types=deque(["message_sent", "response_failed"]))
+        assert json.loads(captured[0].content)["event_types"] == [
+            "message_sent",
+            "response_failed",
+        ]
+
+    def test_the_server_must_answer_201(self) -> None:
+        with (
+            _make_user(lambda req: httpx.Response(200, json=_sent_body())) as c,
+            pytest.raises(MalformedResponse) as exc,
+        ):
+            _create(c)
+        assert exc.value.http_status == 200
+
+    def test_rate_limit_and_busy_carry_retry_after(self) -> None:
+        limited = httpx.Response(
+            429, json=error_envelope("rate_limited"), headers={"Retry-After": "30"}
+        )
+        busy = httpx.Response(
+            503,
+            json=error_envelope("temporarily_unavailable"),
+            headers={"Retry-After": "5"},
+        )
+        with _make_user(lambda req: limited) as c, pytest.raises(RateLimited) as e1:
+            _create(c)
+        assert e1.value.retry_after == 30
+        with (
+            _make_user(lambda req: busy) as c,
+            pytest.raises(TemporarilyUnavailable) as e2,
+        ):
+            _create(c)
+        assert e2.value.retry_after == 5
+
+
+class TestUpdateBody:
+    @pytest.mark.parametrize(
+        ("kwargs", "expected"),
+        [
+            ({"url": "https://h.example/b"}, {"url": "https://h.example/b"}),
+            ({"event_types": ["a", "b"]}, {"event_types": ["a", "b"]}),
+            ({"event_types": ("a", "b")}, {"event_types": ["a", "b"]}),
+            ({"description": "x"}, {"description": "x"}),
+            ({"description": None}, {"description": None}),
+            ({"enabled": False}, {"enabled": False}),
+            (
+                {
+                    "url": "https://h.example/b",
+                    "event_types": ["a"],
+                    "description": "x",
+                    "enabled": True,
+                },
+                {
+                    "url": "https://h.example/b",
+                    "event_types": ["a"],
+                    "description": "x",
+                    "enabled": True,
+                },
+            ),
+        ],
+    )
+    def test_only_the_passed_arguments_are_sent(
+        self, kwargs: dict[str, Any], expected: dict[str, Any]
+    ) -> None:
+        captured: list[httpx.Request] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            captured.append(req)
+            return httpx.Response(200, json=_sent_body())
+
+        with _make_user(handler) as c:
+            _patch(c, **kwargs)
+        assert json.loads(captured[0].content) == expected
+
+    def test_event_types_of_any_iterable_are_sent_as_a_json_array(self) -> None:
+        captured: list[httpx.Request] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            captured.append(req)
+            return httpx.Response(200, json=_sent_body())
+
+        with _make_user(handler) as c:
+            _patch(c, event_types=deque(["a", "b"]))
+        assert json.loads(captured[0].content) == {"event_types": ["a", "b"]}
+
+    @pytest.mark.parametrize("key", ["url", "event_types", "enabled"])
+    def test_none_is_sent_as_null_and_refused_by_the_server(self, key: str) -> None:
+        captured: list[httpx.Request] = []
+        body = error_envelope("validation_422")
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            captured.append(req)
+            return httpx.Response(422, json=body)
+
+        with _make_user(handler) as c, pytest.raises(InvalidInput):
+            _patch(c, **{key: None})
+        assert json.loads(captured[0].content) == {key: None}
+
+    def test_passing_nothing_sends_an_empty_object(self) -> None:
+        captured: list[httpx.Request] = []
+        body = error_envelope("validation_422")
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            captured.append(req)
+            return httpx.Response(422, json=body)
+
+        with _make_user(handler) as c, pytest.raises(InvalidInput):
+            _patch(c)
+        assert captured[0].content == b"{}"
+
+
+class TestVerifyAndResend:
+    def test_verify_returns_a_plain_subscription(self) -> None:
+        with _make_user(lambda req: httpx.Response(200, json=_hook_body())) as c:
+            hook = c.client_applications.webhooks.verify(7, 12, "abc")
+        assert type(hook) is ClientApplicationWebhook
+        assert hook.enabled is True
+        assert hook.verification is None
+
+    def test_resend_verification_returns_a_sent_subscription(self) -> None:
+        with _make_user(lambda req: httpx.Response(200, json=_sent_body())) as c:
+            hook = c.client_applications.webhooks.resend_verification(7, 12)
+        assert type(hook) is ClientApplicationWebhookSent
+
+    def test_a_wrong_challenge_is_invalid_input_not_a_state_conflict(self) -> None:
+        body = {
+            "error": {
+                "code": "invalid_input",
+                "message": "The challenge does not match",
+            }
+        }
+        with (
+            _make_user(lambda req: httpx.Response(422, json=body)) as c,
+            pytest.raises(InvalidInput) as exc,
+        ):
+            c.client_applications.webhooks.verify(7, 12, "nope")
+        assert type(exc.value) is InvalidInput
+        assert exc.value.http_status == 422
+
+    @pytest.mark.parametrize(
+        ("method", "reason"),
+        [
+            ("update", "not_verified"),
+            ("verify", "no_pending_verification"),
+            ("verify", "verification_expired"),
+            ("verify", "verification_url_changed"),
+            ("resend_verification", "no_pending_verification"),
+        ],
+    )
+    def test_a_state_conflict_carries_its_reason(
+        self, method: str, reason: str
+    ) -> None:
+        body = _conflict_body(reason)
+        with (
+            _make_user(lambda req: httpx.Response(409, json=body)) as c,
+            pytest.raises(WebhookStateConflict) as exc,
+        ):
+            _CALLS[method](c)
+        assert exc.value.reason == reason
+
+
+class TestSendResult:
+    def test_the_fixture(self) -> None:
+        with _make_user(lambda req: httpx.Response(201, json=_sent_body())) as c:
+            hook = _create(c)
+        assert isinstance(hook, ClientApplicationWebhookSent)
+        assert isinstance(hook, ClientApplicationWebhook)
+        assert hook.send_result == WebhookSendResult(status_code=204, error_code=None)
+        assert hook.awaiting_verification is True
+
+    def test_null_means_no_handshake_was_sent(self) -> None:
+        body = _sent_body()
+        body["send_result"] = None
+        with _make_user(lambda req: httpx.Response(200, json=body)) as c:
+            assert _patch(c, description="x").send_result is None
+
+    def test_a_failed_send_is_read_as_given(self) -> None:
+        body = _sent_body()
+        body["send_result"] = {"status_code": None, "error_code": "connect"}
+        with _make_user(lambda req: httpx.Response(201, json=body)) as c:
+            hook = _create(c)
+        assert hook.send_result == WebhookSendResult(None, "connect")
+
+    @pytest.mark.parametrize("method", ["create", "update", "resend_verification"])
+    def test_a_body_without_the_send_result_key_is_malformed(self, method: str) -> None:
+        body = _sent_body()
+        del body["send_result"]
+        status = _OK[method][0]
+        with (
+            _make_user(lambda req: httpx.Response(status, json=body)) as c,
+            pytest.raises(MalformedResponse) as exc,
+        ):
+            _CALLS[method](c)
+        assert "send_result" in exc.value.message
+        assert "the server accepted the request" in exc.value.message
+
+
 class TestNonIntegerIds:
     @pytest.mark.parametrize(
         "call",
         [
             lambda w: w.list("7"),
+            lambda w: w.create("7", url="https://h.example/a", event_types=["x"]),
+            lambda w: w.update(7, "1", enabled=True),
+            lambda w: w.verify(7, 1.0, "abc"),
+            lambda w: w.resend_verification("7", 1),
             lambda w: w.delete("7", 1),
             lambda w: w.delete(7, "1"),
             lambda w: w.list_deliveries(7, 1.0),
@@ -210,6 +510,10 @@ class TestNonIntegerIds:
             lambda w: w.list_deliveries(7, False),
             lambda w: w.retry_delivery(7, 1, True),
             lambda w: w.retry_attention(7, True),
+            lambda w: w.create(True, url="https://h.example/a", event_types=["x"]),
+            lambda w: w.update(7, True, enabled=True),
+            lambda w: w.verify(7, False, "abc"),
+            lambda w: w.resend_verification(7, True),
         ],
     )
     def test_a_non_integer_id_raises_before_any_request(
@@ -438,6 +742,9 @@ class TestUnexpectedResponses:
         self, method: str, kind: str
     ) -> None:
         status, kwargs, expected_status = _UNEXPECTED_SUCCESS[kind]
+        if expected_status is None:
+            # A non-JSON body at the endpoint's own success status.
+            status = _OK[method][0]
         with (
             _make_user(lambda req: httpx.Response(status, **kwargs)) as c,
             pytest.raises(MalformedResponse) as exc,
@@ -592,3 +899,29 @@ class TestErrors:
             _CALLS[method](c)
         assert type(exc.value) is InternalError
         assert exc.value.http_status == status
+
+
+class TestEventTypesThatAreNotAList:
+    @pytest.mark.parametrize(
+        "value",
+        ["message_sent", b"message_sent", bytearray(b"message_sent"), {"a": 1}],
+        ids=["str", "bytes", "bytearray", "mapping"],
+    )
+    @pytest.mark.parametrize("method", ["create", "update"])
+    def test_raises_before_any_request(self, method: str, value: object) -> None:
+        calls: list[httpx.Request] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            calls.append(req)
+            return httpx.Response(200, json={})
+
+        with _make_user(handler) as c:
+            w = c.client_applications.webhooks
+            call: Callable[[], object] = (
+                (lambda: w.create(7, url="https://h.example/a", event_types=value))  # type: ignore[arg-type]
+                if method == "create"
+                else (lambda: w.update(7, 1, event_types=value))  # type: ignore[arg-type]
+            )
+            with pytest.raises(TypeError, match="event_types"):
+                call()
+        assert calls == []

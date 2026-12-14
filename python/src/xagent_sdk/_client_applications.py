@@ -16,7 +16,7 @@ user client and not re-exported from ``xagent_sdk.__init__``.
 """
 
 import operator
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -28,6 +28,7 @@ from xagent_sdk.types import (
     ClientApplicationGrant,
     ClientApplicationStatus,
     ClientApplicationWebhook,
+    ClientApplicationWebhookSent,
     SessionProcessView,
     WebhookDelivery,
     WebhookDeliveryState,
@@ -39,6 +40,8 @@ from xagent_sdk.types import (
     _parse_webhook_delivery_write,
     _parse_webhook_list,
     _parse_webhook_retry_attention,
+    _parse_webhook_sent_write,
+    _parse_webhook_write,
 )
 
 if TYPE_CHECKING:
@@ -103,6 +106,23 @@ def _quota_config_argument(value: Mapping[str, Any] | None) -> dict[str, Any] | 
     if not isinstance(value, Mapping):
         raise TypeError(f"quota_config must be a mapping, not {type(value).__name__}")
     return dict(value)
+
+
+def _event_types_argument(value: Sequence[str] | None) -> list[str] | None:
+    """Copy ``event_types`` into a plain list for the request body.
+
+    ``None`` stays ``None`` and is sent as ``null``. A ``str``, ``bytes``,
+    ``bytearray`` or mapping raises ``TypeError`` before any request:
+    ``list()`` would split it into characters, byte values or keys and send
+    those as event types.
+    """
+    if value is None:
+        return None
+    if isinstance(value, str | bytes | bytearray | Mapping):
+        raise TypeError(
+            f"event_types must be a list of strings, not {type(value).__name__}"
+        )
+    return list(value)
 
 
 class ClientApplicationsAPI:
@@ -425,12 +445,12 @@ class ClientApplicationWebhooksAPI:
     team administrators, and applications of another team or that do not
     exist.
 
+    A client application can have at most 5 subscriptions. In the paths
+    below, ``{id}`` is the ``client_application_id``.
+
     A revoked application can still be read: ``list()`` and
     ``list_deliveries()`` work on it, and every other method raises
     ``ClientApplicationNotFound``.
-
-    Creating a subscription, changing it (including enabling it) and
-    verifying its address are not in this SDK yet; do them in the web app.
     """
 
     def __init__(self, client: "UserClient") -> None:
@@ -464,6 +484,273 @@ class ClientApplicationWebhooksAPI:
         path = _application_path(client_application_id) + "/webhooks"
         resp = self._client._request("GET", path)
         return _parse_webhook_list(_json_body(resp, "webhook subscription list"))
+
+    def create(
+        self,
+        client_application_id: int,
+        *,
+        url: str,
+        event_types: Sequence[str],
+        description: str | None = None,
+        enabled: bool = True,
+    ) -> ClientApplicationWebhookSent:
+        """``POST /v1/client-applications/{client_application_id}/webhooks`` --
+        subscribe an address to events of a client application.
+
+        ``url`` must be an HTTPS address with a host name, ASCII only, without
+        a user name, password or ``#`` fragment, and at most 1000 characters.
+        ``event_types`` must not be empty; the types available today are
+        ``message_sent``, ``response_completed``, ``response_empty`` and
+        ``response_failed``. ``description`` is at most 200 characters and is
+        left out of the request when it is ``None``. The SDK checks none of
+        this; the server answers ``InvalidInput`` (HTTP 422) for a value it
+        does not accept. An application can have at most 5 subscriptions; the
+        sixth also raises ``InvalidInput``.
+
+        A new subscription has to be verified before it receives events.
+        The platform sends a handshake to ``url`` at once; its JSON body
+        carries a ``challenge`` which your endpoint hands to the code that
+        calls ``verify()``. Until then ``awaiting_verification`` is true and
+        ``enabled`` is false. The ``enabled`` argument sets whether the
+        subscription is switched on once it is verified; a later
+        ``update(enabled=False)`` changes that.
+
+        The call waits until the handshake has been sent. A handshake that
+        could not be delivered does not make the call fail: the subscription
+        is saved and ``send_result`` says what happened. Fix the receiver and
+        call ``resend_verification()``.
+
+        Sending handshakes is rate limited per application and per team.
+        Above the limit the call raises ``RateLimited``, and when the
+        platform is busy sending it raises ``TemporarilyUnavailable``; in
+        both cases ``retry_after`` is the suggested wait in seconds and
+        nothing was saved.
+
+        This call is not idempotent. A resend after a timeout creates another
+        subscription, so call ``list()`` before sending it again. A
+        ``MalformedResponse`` can arrive after the subscription was created,
+        so call ``list()`` first in that case too.
+
+        Raises:
+            TypeError: an id is not an integer or is a ``bool``, or
+                ``event_types`` is a ``str``, ``bytes``, ``bytearray`` or
+                mapping instead of a list; raised before any request is
+                sent.
+            ClientApplicationNotFound: the application does not exist,
+                belongs to another team, or is revoked.
+            TeamAdminRequired: the key holder is not a team administrator.
+            InvalidInput: a value is not accepted, the application already
+                has 5 subscriptions, or the id is out of range (HTTP 422).
+            RateLimited: too many handshakes were sent for the application or
+                the team; see ``retry_after``.
+            TemporarilyUnavailable: the platform is busy sending handshakes;
+                see ``retry_after``.
+            InvalidAPIKey: the key is not accepted, or its holder is a
+                platform administrator.
+            MalformedResponse: the response status is not 201, the body is
+                not JSON, or it is not a subscription object. The
+                subscription may already exist.
+        """
+        path = _application_path(client_application_id) + "/webhooks"
+        body: dict[str, Any] = {
+            "url": url,
+            "event_types": _event_types_argument(event_types),
+            "enabled": enabled,
+        }
+        if description is not None:
+            body["description"] = description
+        resp = self._client._request("POST", path, json=body)
+        return _parse_webhook_sent_write(
+            _json_body(resp, "webhook subscription", expected_status=201),
+            "webhook subscription",
+        )
+
+    def update(
+        self,
+        client_application_id: int,
+        webhook_id: int,
+        *,
+        url: str | _Unset = _UNSET,
+        event_types: Sequence[str] | _Unset = _UNSET,
+        description: str | None | _Unset = _UNSET,
+        enabled: bool | _Unset = _UNSET,
+    ) -> ClientApplicationWebhookSent:
+        """``PATCH /v1/client-applications/{id}/webhooks/{webhook_id}`` -- change a
+        subscription.
+
+        Only the arguments you pass are sent; one you leave out keeps its
+        stored value. ``description=None`` clears the description. ``url``,
+        ``event_types`` and ``enabled`` do not accept ``None``: the type hints
+        exclude it, and a ``None`` passed anyway is sent as ``null`` and
+        refused by the server with ``InvalidInput`` (HTTP 422). Passing no
+        argument at all sends an empty body, which the server also refuses
+        with ``InvalidInput``. The rules for the values are those of
+        ``create()``.
+
+        A new ``url`` has to be verified again. For a subscription that is
+        already verified, the new address receives a handshake first; until
+        ``verify()`` succeeds, events still go to the old address, ``url``
+        still holds it, and the new address is ``verification.url``. For a
+        subscription that is still waiting for its first handshake, the new
+        address replaces the old one at once and receives a new handshake.
+        Changing ``url`` back to the current address cancels a waiting
+        address-change handshake. ``send_result`` is ``None`` when the call
+        sent no handshake.
+
+        On a subscription still waiting for its first handshake,
+        ``enabled=False`` only decides that it stays off once verified, so it
+        replaces the ``enabled`` given to ``create()``.
+
+        ``enabled=True`` on a subscription that has not passed its first
+        handshake raises ``WebhookStateConflict`` with ``reason ==
+        "not_verified"``; call ``verify()`` first. ``enabled=True`` on one
+        the platform disabled after failed deliveries also clears its
+        ``disabled_reason`` and failure count.
+
+        Only a call that sends a handshake can raise ``RateLimited`` or
+        ``TemporarilyUnavailable``; the limits are those of ``create()``.
+
+        Sending the same arguments again gives the same result, and the same
+        new address does not get another handshake, so a retry after a
+        timeout is safe.
+
+        Raises:
+            TypeError: an id is not an integer or is a ``bool``, or
+                ``event_types`` is a ``str``, ``bytes``, ``bytearray`` or
+                mapping instead of a list; raised before any request is
+                sent.
+            ClientApplicationNotFound: the application does not exist,
+                belongs to another team, or is revoked.
+            WebhookNotFound: the subscription does not exist or belongs to
+                another application.
+            WebhookStateConflict: ``reason`` is ``"not_verified"`` when
+                ``enabled=True`` is sent for a subscription that has not
+                passed its first handshake.
+            TeamAdminRequired: the key holder is not a team administrator.
+            InvalidInput: no argument was passed, a value is ``None`` where
+                that is not allowed or is not accepted, or an id is out of
+                range (HTTP 422).
+            RateLimited: too many handshakes were sent for the application or
+                the team; see ``retry_after``.
+            TemporarilyUnavailable: the platform is busy sending handshakes;
+                see ``retry_after``.
+            InvalidAPIKey: the key is not accepted, or its holder is a
+                platform administrator.
+            MalformedResponse: the response status is not 200, the body is
+                not JSON, or it is not a subscription object. The change may
+                already be stored; repeating the call is safe.
+        """
+        path = _webhook_path(client_application_id, webhook_id)
+        body: dict[str, Any] = {}
+        if url is not _UNSET:
+            body["url"] = url
+        if event_types is not _UNSET:
+            body["event_types"] = _event_types_argument(event_types)
+        if description is not _UNSET:
+            body["description"] = description
+        if enabled is not _UNSET:
+            body["enabled"] = enabled
+        resp = self._client._request("PATCH", path, json=body)
+        return _parse_webhook_sent_write(
+            _json_body(resp, "webhook subscription update"),
+            "webhook subscription update",
+        )
+
+    def verify(
+        self, client_application_id: int, webhook_id: int, challenge: str
+    ) -> ClientApplicationWebhook:
+        """``POST /v1/client-applications/{id}/webhooks/{webhook_id}/verify`` --
+        answer the handshake of a subscription.
+
+        ``challenge`` is the ``challenge`` of the handshake's JSON body, which
+        your endpoint received. When it does not match, the call raises
+        ``InvalidInput`` (HTTP 422) and the subscription is unchanged.
+
+        On success a new subscription is switched on unless ``enabled=False``
+        was passed to ``create()`` or to a later ``update()``, and a
+        subscription whose address changed starts using the new address. The
+        returned subscription has no ``verification``. It is a
+        ``ClientApplicationWebhook``, because this call sends no handshake and
+        so has no ``send_result``.
+
+        ``WebhookStateConflict`` carries one of three reasons here:
+        ``"no_pending_verification"`` when no handshake is waiting, which
+        includes a repeat of a call that already succeeded;
+        ``"verification_expired"`` when ``verification.expires_at`` has passed,
+        so call ``resend_verification()`` first; and
+        ``"verification_url_changed"`` when the address changed after the
+        handshake was sent, so call ``resend_verification()`` first.
+
+        Raises:
+            TypeError: an id is not an integer or is a ``bool``; raised
+                before any request is sent.
+            ClientApplicationNotFound: the application does not exist,
+                belongs to another team, or is revoked.
+            WebhookNotFound: the subscription does not exist or belongs to
+                another application.
+            WebhookStateConflict: see ``reason`` above.
+            TeamAdminRequired: the key holder is not a team administrator.
+            InvalidInput: ``challenge`` does not match or is not accepted,
+                or an id is out of range (HTTP 422).
+            InvalidAPIKey: the key is not accepted, or its holder is a
+                platform administrator.
+            MalformedResponse: the response status is not 200, the body is
+                not JSON, or it is not a subscription object. The
+                verification may already have succeeded; call ``list()`` to
+                see the state.
+        """
+        path = _webhook_path(client_application_id, webhook_id) + "/verify"
+        resp = self._client._request("POST", path, json={"challenge": challenge})
+        return _parse_webhook_write(
+            _json_body(resp, "webhook verification"), "webhook verification"
+        )
+
+    def resend_verification(
+        self, client_application_id: int, webhook_id: int
+    ) -> ClientApplicationWebhookSent:
+        """``POST /v1/client-applications/{id}/webhooks/{webhook_id}/verification``
+        -- send the handshake of a subscription again.
+
+        Use it after a handshake could not be delivered, has expired, or
+        belongs to an address that has since changed. The new handshake
+        carries a new ``challenge``, and the previous one no longer works.
+        Every call sends a new handshake. A subscription that is verified and
+        has no address change waiting raises ``WebhookStateConflict`` with
+        ``reason == "no_pending_verification"``.
+
+        Sending handshakes is rate limited as for ``create()``:
+        ``RateLimited`` and ``TemporarilyUnavailable`` carry ``retry_after``,
+        and nothing was changed. ``verification.resend_available_at`` is only
+        a hint about when sending again is likely to be accepted.
+
+        Raises:
+            TypeError: an id is not an integer or is a ``bool``; raised
+                before any request is sent.
+            ClientApplicationNotFound: the application does not exist,
+                belongs to another team, or is revoked.
+            WebhookNotFound: the subscription does not exist or belongs to
+                another application.
+            WebhookStateConflict: ``reason`` is ``"no_pending_verification"``
+                when no handshake is waiting.
+            TeamAdminRequired: the key holder is not a team administrator.
+            InvalidInput: an id is out of range (HTTP 422).
+            RateLimited: too many handshakes were sent for the application or
+                the team; see ``retry_after``.
+            TemporarilyUnavailable: the platform is busy sending handshakes;
+                see ``retry_after``.
+            InvalidAPIKey: the key is not accepted, or its holder is a
+                platform administrator.
+            MalformedResponse: the response status is not 200, the body is
+                not JSON, or it is not a subscription object. The handshake
+                may already have been sent, and the previous challenge no
+                longer works.
+        """
+        path = _webhook_path(client_application_id, webhook_id) + "/verification"
+        resp = self._client._request("POST", path)
+        return _parse_webhook_sent_write(
+            _json_body(resp, "webhook verification resend"),
+            "webhook verification resend",
+        )
 
     def delete(self, client_application_id: int, webhook_id: int) -> None:
         """``DELETE /v1/client-applications/{id}/webhooks/{webhook_id}``
