@@ -52,6 +52,9 @@ row below.
 | `mcp_server_share.json` | `POST /v1/mcp-servers/{id}/share` (200) | One connector in the `GET` shape, with `shared_with_team` true |
 | `mcp_server_unshare.json` | `POST /v1/mcp-servers/{id}/unshare` (200) | `{"id": ..., "connector_deleted": false}` |
 | `mcp_server_delete.json` | `DELETE /v1/mcp-servers/{id}` (200) | `{"id": ...}` confirmation |
+| `client_applications_list.json` | `GET /v1/client-applications` (200) | Bare JSON array of two client applications, one `active` and one `revoked`; the entries have no `grants` key. Built by hand from the server's response shape; ids and timestamps are fixed values |
+| `client_application_detail.json` | `GET /v1/client-applications/{id}` (200) | One client application in the shape of a list entry plus `grants`, holding one grant. Built by hand; ids and timestamps are fixed values |
+| `client_application_grant.json` | `POST /v1/client-applications/{id}/grants` or `PATCH /v1/client-applications/{id}/grants/{grant_id}` (200) | One grant with the defaults a new grant has: the three session switches off and `session_process_view=show`. Built by hand; ids and timestamps are fixed values |
 | `create_task.json` | `POST /v1/chat/tasks` (202) | Older-server shape: initial `status=pending`, no `dispatch_class` |
 | `create_task_dispatch_class.json` | `POST /v1/chat/tasks` (202) | Current queued-server shape: `status=pending`, carries `run_id`, `state_version`, `control_state` and `dispatch_class` |
 | `create_task_response_format.json` | `POST /v1/chat/tasks` (202) | Current-server shape for a request with a `response_format`: also echoes `response_format_type=json_schema` and the format's `response_format_name` |
@@ -73,6 +76,8 @@ row below.
 | `task_info_cancelled.json` | `GET /v1/chat/tasks/{id}` (200) | A cancelled task: `status=failed` with `error_code=task_cancelled` |
 | `steps_full.json` | `GET /v1/chat/tasks/{id}/steps` (200) | Wrapper with all four `Step` types present (`message`, `thinking`, `tool_call`, `agent_delegation`) |
 | `task_events_stream.json` | `GET /v1/chat/tasks/{id}/events` (200, `text/event-stream`) | Not a single response body -- `frames` is the ordered sequence of one connection: status, a `tool_call` step's start/complete pair, a `message.delta` sequence, `message.completed`, then the `task.completed` closing frame. `closing_frame_variants` is a separate, unordered list -- one connection cannot end three different ways, so `task.input_required` and `stream.error` live outside `frames` rather than pretending to follow it. Each client's test loader turns these into its own SSE wire bytes rather than storing the raw text directly, so the fixture stays language-agnostic; the server actually emits `event: <name>\ndata: <json>\n\n` (LF-terminated), and `\r\n` is equally legal SSE -- the Python suite exercises both wire forms against the same fixture data. |
+
+`DELETE /v1/client-applications/{id}/grants/{grant_id}` answers 204 with no body, so it has no fixture.
 
 The `completion_outcome` key is in a task response only when the task's
 `response_format` sets `accept_partial`, so only the three `accept_partial`
@@ -138,6 +143,12 @@ Stable backend codes using the V1 envelope shape:
 | `connector_not_shared.json` | 400 | V1 envelope with `details.connectors`, a list of `{name, reason}` (raised by `UserClient.agents.replace_connectors()` for a team agent). Built by hand, not captured: it is the `each_connector_gets_a_reason` case of the server's `tests/web/api/v1/test_agent_connectors.py` (names `x` and `y`, message from its `_refusal(...)` helper), because a local backend has no team validator to produce it |
 | `agent_tools_unconfigured.json` | 409 | V1 envelope (raised by `UserClient.agents.replace_connectors()` for an agent that uses the default tool set). Built by hand, not captured: the message is the server's default for this code in `src/xagent/web/api/v1/errors.py` |
 | `agent_forbidden.json` | 403 | V1 envelope with `details.reason` (`team_admin_required` here; raised by `UserClient.agents.update()` when a `visibility` change needs a team admin). Built by hand, not captured: the message and `details` are what `PATCH /v1/agents/{agent_id}` in the server's `src/xagent/web/api/v1/agents.py` returns for this refusal |
+| `client_application_not_found.json` | 404 | V1 envelope (raised by `UserClient.client_applications.get()`, `grant()`, `revoke_grant()` and `update_grant()`). Built by hand, not captured |
+| `client_application_grant_not_found.json` | 404 | V1 envelope (raised by `UserClient.client_applications.revoke_grant()` and `update_grant()`). Built by hand, not captured |
+| `client_application_grant_exists.json` | 409 | V1 envelope (raised by `UserClient.client_applications.grant()`). Built by hand, not captured |
+| `client_application_grant_owner_mismatch.json` | 409 | V1 envelope (raised by `UserClient.client_applications.grant()`). Built by hand, not captured |
+| `agent_not_published.json` | 409 | V1 envelope (raised by `UserClient.client_applications.grant()` for an agent that is not published). Built by hand, not captured |
+| `team_admin_required.json` | 403 | V1 envelope (raised by every `UserClient.client_applications` method when the key holder is not a team administrator). Built by hand, not captured |
 
 ## Usage from a language client
 

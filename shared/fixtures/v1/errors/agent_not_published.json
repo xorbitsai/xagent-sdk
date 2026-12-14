@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "agent_not_published",
+    "message": "Only published agents can be granted"
+  }
+}

@@ -40,6 +40,9 @@ EXPECTED_SURFACE: set[str] = {
     "McpServerUnshareResult",
     "McpTool",
     "McpToolLoadFailure",
+    "ClientApplication",
+    "ClientApplicationDetail",
+    "ClientApplicationGrant",
     # Runtime dataclasses
     "CreateTaskResult",
     "AppendResult",
@@ -58,6 +61,8 @@ EXPECTED_SURFACE: set[str] = {
     # Enums
     "TaskStatus",
     "StepType",
+    "ClientApplicationStatus",
+    "SessionProcessView",
     # Exception hierarchy
     "XAgentError",
     "InvalidAPIKey",
@@ -90,6 +95,12 @@ EXPECTED_SURFACE: set[str] = {
     "ConnectorUnavailable",
     "ConnectorToolsUnavailable",
     "McpOAuthAuthorizationFailed",
+    "ClientApplicationNotFound",
+    "ClientApplicationGrantNotFound",
+    "ClientApplicationGrantExists",
+    "ClientApplicationGrantOwnerMismatch",
+    "AgentNotPublished",
+    "TeamAdminRequired",
     "MalformedResponse",
     "XAgentTransportError",
     "TaskTimeout",

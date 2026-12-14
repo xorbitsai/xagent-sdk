@@ -527,6 +527,109 @@ class McpServerTools:
     failures: list[McpToolLoadFailure]
 
 
+class ClientApplicationStatus(StrEnum):
+    """The state of a client application.
+
+    ``ACTIVE`` applications accept grant changes. A ``REVOKED`` application
+    is still returned by ``client_applications.list()`` and ``get()``, but
+    changing its grants is refused. These are the only two values; if the
+    server ever sends another, ``list()`` and ``get()`` raise
+    ``MalformedResponse`` and the SDK must be upgraded.
+    """
+
+    ACTIVE = "active"
+    REVOKED = "revoked"
+
+
+class SessionProcessView(StrEnum):
+    """How a chat window draws the steps of a run for one grant.
+
+    ``SHOW`` draws the steps, ``COLLAPSED`` draws them folded by default and
+    ``HIDDEN`` draws none. It only changes how the chat window looks. These
+    are the only three values; if the server ever sends another,
+    ``client_applications.get()``, ``grant()`` and ``update_grant()`` raise
+    ``MalformedResponse`` and the SDK must be upgraded.
+    """
+
+    SHOW = "show"
+    COLLAPSED = "collapsed"
+    HIDDEN = "hidden"
+
+
+@dataclass(frozen=True)
+class ClientApplicationGrant:
+    """One agent granted to a client application
+    (``/v1/client-applications/{id}/grants``).
+
+    The fields mirror the server's response one to one; every field is
+    always present, so a missing one is reported as ``MalformedResponse``.
+    ``id`` is the grant id, ``client_application_id`` the application it
+    belongs to. ``target_type`` is ``"agent"`` today and ``target_id`` is
+    the agent's id.
+
+    The four ``session_*`` fields control the chat window of the end user:
+    whether files can be uploaded, whether earlier conversations of the same
+    end user are read back, whether voice calls are allowed, and how the
+    steps of a run are drawn. A new grant has the three switches off and
+    ``session_process_view`` set to ``SessionProcessView.SHOW``.
+    """
+
+    id: int
+    client_application_id: int
+    target_type: str
+    target_id: int
+    created_by_user_id: int | None
+    created_at: datetime
+    session_file_uploads_enabled: bool
+    session_conversation_history_enabled: bool
+    session_voice_enabled: bool
+    session_process_view: SessionProcessView
+
+
+@dataclass(frozen=True)
+class ClientApplication:
+    """One client application of the key holder's team
+    (``GET /v1/client-applications``).
+
+    A client application is an external access identity that a team
+    administrator creates in the web app; it carries a ``client_id``. The
+    fields mirror the server's response one to one; every field is always
+    present, so a missing one, or one that cannot be read as its declared
+    type, is reported as ``MalformedResponse``. The response never contains
+    the client secret, which the web app shows only once when the
+    application is created.
+
+    ``status`` is a ``ClientApplicationStatus``. ``policy`` and
+    ``quota_config`` are returned as stored. ``token_refresh_webhook_url``
+    is read-only here; it can only be changed in the web app.
+    """
+
+    id: int
+    team_id: int
+    name: str
+    description: str | None
+    client_id: str
+    status: ClientApplicationStatus
+    policy: dict[str, Any]
+    quota_config: dict[str, Any]
+    token_refresh_webhook_url: str | None
+    created_by_user_id: int | None
+    created_at: datetime
+    updated_at: datetime
+    revoked_at: datetime | None
+
+
+@dataclass(frozen=True)
+class ClientApplicationDetail(ClientApplication):
+    """One client application with its grants
+    (``GET /v1/client-applications/{id}``).
+
+    ``grants`` is always present; it is ``[]`` when no agent is granted yet.
+    """
+
+    grants: list[ClientApplicationGrant]
+
+
 @dataclass(frozen=True)
 class CreateTaskResult:
     """``POST /v1/chat/tasks`` 202 payload.
@@ -1171,6 +1274,9 @@ _MCP_SERVER_LIST_ADAPTER = TypeAdapter(list[McpServer])
 _MCP_SERVER_TOOLS_ADAPTER = TypeAdapter(McpServerTools)
 _MCP_SERVER_DELETED_ADAPTER = TypeAdapter(_McpServerDeleted)
 _MCP_SERVER_UNSHARE_ADAPTER = TypeAdapter(McpServerUnshareResult)
+_CLIENT_APPLICATION_LIST_ADAPTER = TypeAdapter(list[ClientApplication])
+_CLIENT_APPLICATION_DETAIL_ADAPTER = TypeAdapter(ClientApplicationDetail)
+_CLIENT_APPLICATION_GRANT_ADAPTER = TypeAdapter(ClientApplicationGrant)
 
 
 def _require_mapping(data: Any, what: str) -> dict[str, Any]:
@@ -1214,7 +1320,9 @@ def _validate_write(adapter: TypeAdapter[T], data: Any, what: str) -> T:
     it is and write nothing; ``mcp_servers.create()`` is not (a
     repeat gets ``ConnectorNameConflict``).
     ``agents.add_key()`` is not safe to resend: a second call adds another
-    key.
+    key. ``client_applications.update_grant()`` can be resent;
+    ``client_applications.grant()`` cannot be resent blindly: a repeat gets
+    ``ClientApplicationGrantExists`` if the first call went through.
     ``agents.replace_skills()`` is not: resending can lose the unresolved
     names the first call reported, so call ``agents.get_skills()`` first.
     ``agents.replace_connectors()`` can be resent: resending declares the
@@ -1623,6 +1731,38 @@ def _parse_mcp_server_list(data: Any) -> list[McpServer]:
 
 def _parse_mcp_server_read(data: Any, what: str) -> McpServer:
     return _validate_read(_MCP_SERVER_ADAPTER, _require_mapping(data, what), what)
+
+
+def _parse_client_application_list(data: Any) -> list[ClientApplication]:
+    """Parse the bare array returned by ``GET /v1/client-applications`` strictly.
+
+    A body that is not an array, or any entry that does not match, raises
+    ``MalformedResponse``: an empty list is a real answer ("no client
+    applications"), and a proxy's error page must not be reported as one.
+    """
+    if not isinstance(data, list):
+        raise MalformedResponse(
+            "malformed_response",
+            "expected a JSON array for client application list, "
+            f"got {type(data).__name__}",
+            http_status=None,
+        )
+    return _validate_read(
+        _CLIENT_APPLICATION_LIST_ADAPTER, data, "client application list"
+    )
+
+
+def _parse_client_application_detail(data: Any) -> ClientApplicationDetail:
+    what = "client application detail"
+    return _validate_read(
+        _CLIENT_APPLICATION_DETAIL_ADAPTER, _require_mapping(data, what), what
+    )
+
+
+def _parse_client_application_grant_write(
+    data: Any, what: str
+) -> ClientApplicationGrant:
+    return _validate_write(_CLIENT_APPLICATION_GRANT_ADAPTER, data, what)
 
 
 def _parse_agent_write(data: Any, what: str = "agent update") -> AgentDetail:

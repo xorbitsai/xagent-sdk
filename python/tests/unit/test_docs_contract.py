@@ -214,8 +214,9 @@ Authenticates with a **personal key** (``xag_personal_<prefix>_<secret>``)
 issued by the xAgent web UI to an individual user. A personal key
 authorizes ``/v1/me`` (``me()``), ``/v1/templates*`` (``templates``),
 ``/v1/agents*`` (``agents``), ``/v1/skills*`` (``skills``),
-``/v1/mcp-servers*`` (``mcp_servers``), ``/v1/models`` (``models``) and the
-``/v1/chat/tasks*`` task endpoints (``tasks``).
+``/v1/mcp-servers*`` (``mcp_servers``), ``/v1/models`` (``models``), the
+``/v1/chat/tasks*`` task endpoints (``tasks``) and, on Xagent Cloud only,
+``/v1/client-applications*`` (``client_applications``).
 
 ``tasks`` starts tasks on any agent the key holder can see: the agents
 ``agents.list()`` returns. Whether the agent is published does not
@@ -297,8 +298,9 @@ _README_PERSONAL_KEY_CONCEPT = """\
 - **Personal key**: ``xag_personal_<prefix>_<secret>`` — the user's
   long-lived credential, held by ``UserClient``. Authorizes ``/v1/me``,
   ``/v1/templates*``, ``/v1/agents*``, ``/v1/skills*``,
-  ``/v1/mcp-servers*``, ``/v1/models`` and the ``/v1/chat/tasks*`` task
-  endpoints (``user.tasks``). A task started
+  ``/v1/mcp-servers*``, ``/v1/models``, the ``/v1/chat/tasks*`` task
+  endpoints (``user.tasks``) and, on Xagent Cloud only,
+  ``/v1/client-applications*``. A task started
   this way runs as you, not as the agent's owner, and every personal key
   of yours sees the tasks any of them created, until the task's agent is
   deleted."""
@@ -306,7 +308,8 @@ _README_PERSONAL_KEY_CONCEPT = """\
 _README_USER_CLIENT_INTRO = """### `UserClient` — personal key surface
 
 Constructed with a personal key; talks to `/v1/me`, `/v1/templates*`,
-`/v1/agents*`, `/v1/skills*`, `/v1/mcp-servers*`, `/v1/models` and `/v1/chat/tasks*`.
+`/v1/agents*`, `/v1/skills*`, `/v1/mcp-servers*`, `/v1/models`, `/v1/chat/tasks*` and,
+on Xagent Cloud only, `/v1/client-applications*`.
 See the `UserClient` docstring for which agents and tasks a personal key
 can reach."""
 

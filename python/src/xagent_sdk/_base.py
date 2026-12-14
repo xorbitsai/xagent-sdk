@@ -69,6 +69,8 @@ def _json_body(resp: httpx.Response, what: str, expected_status: int = 200) -> A
     reported with its status, because there the status line is the problem.
     A success status whose body is not JSON (for example an HTML page from a
     proxy) is a protocol failure, reported without a status.
+    An endpoint whose success has no body (HTTP 204) is checked by
+    ``_no_content`` instead.
     """
     if resp.status_code != expected_status:
         raise MalformedResponse(
@@ -84,6 +86,22 @@ def _json_body(resp: httpx.Response, what: str, expected_status: int = 200) -> A
             f"{what} response body is not JSON",
             http_status=None,
         ) from exc
+
+
+def _no_content(resp: httpx.Response, what: str) -> None:
+    """Check that a call whose success has no body answered 204, or raise
+    ``MalformedResponse`` carrying the status it got.
+
+    ``_request`` lets every status below 400 through, so a redirect this
+    client does not follow, or a 200 (for example a proxy's page), reaches
+    here and must not be reported as done. The body is not read.
+    """
+    if resp.status_code != 204:
+        raise MalformedResponse(
+            "malformed_response",
+            f"expected HTTP 204 for {what}, got {resp.status_code}",
+            http_status=resp.status_code,
+        )
 
 
 class _BaseClient:
