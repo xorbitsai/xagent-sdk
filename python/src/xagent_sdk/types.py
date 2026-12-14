@@ -530,9 +530,9 @@ class McpServerTools:
 class ClientApplicationStatus(StrEnum):
     """The state of a client application.
 
-    ``ACTIVE`` applications accept grant changes. A ``REVOKED`` application
+    ``ACTIVE`` applications can be changed. A ``REVOKED`` application
     is still returned by ``client_applications.list()`` and ``get()``, but
-    changing its grants is refused. These are the only two values; if the
+    every change to it is refused. These are the only two values; if the
     server ever sends another, ``list()`` and ``get()`` raise
     ``MalformedResponse`` and the SDK must be upgraded.
     """
@@ -600,8 +600,10 @@ class ClientApplication:
     application is created.
 
     ``status`` is a ``ClientApplicationStatus``. ``policy`` and
-    ``quota_config`` are returned as stored. ``token_refresh_webhook_url``
-    is read-only here; it can only be changed in the web app.
+    ``quota_config`` are returned as stored. ``name``, ``description`` and
+    ``quota_config`` can be changed with ``client_applications.update()``;
+    ``policy`` only in the web app. ``token_refresh_webhook_url`` is
+    read-only here; it can only be changed in the web app.
     """
 
     id: int
@@ -1320,7 +1322,8 @@ def _validate_write(adapter: TypeAdapter[T], data: Any, what: str) -> T:
     it is and write nothing; ``mcp_servers.create()`` is not (a
     repeat gets ``ConnectorNameConflict``).
     ``agents.add_key()`` is not safe to resend: a second call adds another
-    key. ``client_applications.update_grant()`` can be resent;
+    key. ``client_applications.update()`` and
+    ``client_applications.update_grant()`` can be resent;
     ``client_applications.grant()`` cannot be resent blindly: a repeat gets
     ``ClientApplicationGrantExists`` if the first call went through.
     ``agents.replace_skills()`` is not: resending can lose the unresolved
@@ -1757,6 +1760,10 @@ def _parse_client_application_detail(data: Any) -> ClientApplicationDetail:
     return _validate_read(
         _CLIENT_APPLICATION_DETAIL_ADAPTER, _require_mapping(data, what), what
     )
+
+
+def _parse_client_application_write(data: Any, what: str) -> ClientApplicationDetail:
+    return _validate_write(_CLIENT_APPLICATION_DETAIL_ADAPTER, data, what)
 
 
 def _parse_client_application_grant_write(

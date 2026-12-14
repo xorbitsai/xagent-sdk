@@ -328,11 +328,11 @@ class AgentForbidden(XAgentError):
 class ClientApplicationNotFound(XAgentError):
     """HTTP 404, code ``client_application_not_found``.
 
-    Raised by ``UserClient.client_applications.get()``, ``grant()``,
-    ``revoke_grant()`` and ``update_grant()`` when the client application
-    does not exist or belongs to another team, and when a write
-    (``grant()``, ``revoke_grant()``, ``update_grant()``) targets one that
-    has been revoked.
+    Raised by ``UserClient.client_applications.get()``, ``update()``,
+    ``grant()``, ``revoke_grant()`` and ``update_grant()`` when the client
+    application does not exist or belongs to another team, and when a write
+    (``update()``, ``grant()``, ``revoke_grant()``, ``update_grant()``)
+    targets one that has been revoked.
     """
 
 
@@ -592,9 +592,12 @@ class MalformedResponse(XAgentError):
     empty list. ``grant()`` and ``update_grant()`` raise it in the same three
     cases as well, and also when a 200 body does not match the expected
     shape; the server may already have stored the write by then.
-    ``update_grant()`` can be repeated safely; after ``grant()`` raises it,
-    call ``get()`` first, because a repeated ``grant()`` raises
-    ``ClientApplicationGrantExists`` if the first call went through.
+    ``update()`` raises it in the same three cases and also when a 200 body
+    does not match the expected shape; the change may already be stored, and
+    repeating the call is safe. ``update_grant()`` can be repeated safely;
+    after ``grant()`` raises it, call ``get()`` first, because a repeated
+    ``grant()`` raises ``ClientApplicationGrantExists`` if the first call went
+    through.
     ``revoke_grant()`` raises it when the response status is not the 204 the
     server sends, carrying that status on ``http_status``.
 

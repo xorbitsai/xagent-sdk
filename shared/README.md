@@ -53,7 +53,7 @@ row below.
 | `mcp_server_unshare.json` | `POST /v1/mcp-servers/{id}/unshare` (200) | `{"id": ..., "connector_deleted": false}` |
 | `mcp_server_delete.json` | `DELETE /v1/mcp-servers/{id}` (200) | `{"id": ...}` confirmation |
 | `client_applications_list.json` | `GET /v1/client-applications` (200) | Bare JSON array of two client applications, one `active` and one `revoked`; the entries have no `grants` key. Built by hand from the server's response shape; ids and timestamps are fixed values |
-| `client_application_detail.json` | `GET /v1/client-applications/{id}` (200) | One client application in the shape of a list entry plus `grants`, holding one grant. Built by hand; ids and timestamps are fixed values |
+| `client_application_detail.json` | `GET /v1/client-applications/{id}` or `PATCH /v1/client-applications/{id}` (200) | One client application in the shape of a list entry plus `grants`, holding one grant. Built by hand; ids and timestamps are fixed values |
 | `client_application_grant.json` | `POST /v1/client-applications/{id}/grants` or `PATCH /v1/client-applications/{id}/grants/{grant_id}` (200) | One grant with the defaults a new grant has: the three session switches off and `session_process_view=show`. Built by hand; ids and timestamps are fixed values |
 | `create_task.json` | `POST /v1/chat/tasks` (202) | Older-server shape: initial `status=pending`, no `dispatch_class` |
 | `create_task_dispatch_class.json` | `POST /v1/chat/tasks` (202) | Current queued-server shape: `status=pending`, carries `run_id`, `state_version`, `control_state` and `dispatch_class` |

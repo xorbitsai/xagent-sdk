@@ -5,9 +5,11 @@ same canonical JSON a real server sends.
 """
 
 import copy
+import inspect
 import json
 from collections.abc import Callable
 from datetime import datetime
+from types import MappingProxyType
 from typing import Any, cast
 
 import httpx
@@ -71,6 +73,7 @@ def _grant_body() -> dict[str, Any]:
 _CALLS: dict[str, _Call] = {
     "list": lambda u: u.client_applications.list(),
     "get": lambda u: u.client_applications.get(7),
+    "update": lambda u: u.client_applications.update(7, name="Support portal"),
     "grant": lambda u: u.client_applications.grant(7, 42),
     "revoke_grant": lambda u: u.client_applications.revoke_grant(7, 31),
     "update_grant": lambda u: u.client_applications.update_grant(
@@ -80,6 +83,7 @@ _CALLS: dict[str, _Call] = {
 _ROUTES: dict[str, tuple[str, bytes]] = {
     "list": ("GET", b"/v1/client-applications"),
     "get": ("GET", b"/v1/client-applications/7"),
+    "update": ("PATCH", b"/v1/client-applications/7"),
     "grant": ("POST", b"/v1/client-applications/7/grants"),
     "revoke_grant": ("DELETE", b"/v1/client-applications/7/grants/31"),
     "update_grant": ("PATCH", b"/v1/client-applications/7/grants/31"),
@@ -87,6 +91,7 @@ _ROUTES: dict[str, tuple[str, bytes]] = {
 _EXPECTED_BODIES: dict[str, object] = {
     "list": None,
     "get": None,
+    "update": {"name": "Support portal"},
     "grant": {"target_id": 42},
     "revoke_grant": None,
     "update_grant": {"session_voice_enabled": True},
@@ -96,6 +101,7 @@ _EXPECTED_BODIES: dict[str, object] = {
 _OK: dict[str, tuple[int, str | None]] = {
     "list": (200, "client_applications_list"),
     "get": (200, "client_application_detail"),
+    "update": (200, "client_application_detail"),
     "grant": (200, "client_application_grant"),
     "revoke_grant": (204, None),
     "update_grant": (200, "client_application_grant"),
@@ -210,6 +216,8 @@ class TestNonIntegerIds:
             lambda c: c.grant(7, True),
             lambda c: c.revoke_grant(7, False),
             lambda c: c.update_grant(7, True, session_voice_enabled=True),
+            lambda c: c.update("7", name="x"),
+            lambda c: c.update(True, name="x"),
         ],
     )
     def test_a_non_integer_id_raises_before_any_request(
@@ -326,6 +334,103 @@ class TestUpdateGrantBody:
         assert captured[0].content == b"{}"
 
 
+def _patch(user: UserClient, **kwargs: Any) -> ClientApplicationDetail:
+    return user.client_applications.update(7, **kwargs)
+
+
+class TestUpdateBody:
+    @pytest.mark.parametrize(
+        ("kwargs", "expected"),
+        [
+            ({"name": "Portal"}, {"name": "Portal"}),
+            ({"description": "Help"}, {"description": "Help"}),
+            ({"quota_config": {"a": 1}}, {"quota_config": {"a": 1}}),
+            (
+                {"name": "Portal", "description": "Help", "quota_config": {"a": 1}},
+                {"name": "Portal", "description": "Help", "quota_config": {"a": 1}},
+            ),
+        ],
+    )
+    def test_only_the_passed_arguments_are_sent(
+        self, kwargs: dict[str, Any], expected: dict[str, Any]
+    ) -> None:
+        captured: list[httpx.Request] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            captured.append(req)
+            return httpx.Response(200, json=_detail_body())
+
+        with _make_user(handler) as c:
+            _patch(c, **kwargs)
+        assert json.loads(captured[0].content) == expected
+
+    def test_a_read_only_mapping_is_accepted_as_quota_config(self) -> None:
+        # Any Mapping is accepted; it is copied into a plain dict, which is
+        # what the JSON encoder can write.
+        captured: list[httpx.Request] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            captured.append(req)
+            return httpx.Response(200, json=_detail_body())
+
+        with _make_user(handler) as c:
+            _patch(c, quota_config=MappingProxyType({"agent_executions_per_month": 3}))
+        assert json.loads(captured[0].content) == {
+            "quota_config": {"agent_executions_per_month": 3}
+        }
+
+    def test_description_none_is_sent_and_no_argument_sends_an_empty_object(
+        self,
+    ) -> None:
+        captured: list[httpx.Request] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            captured.append(req)
+            return httpx.Response(200, json=_detail_body())
+
+        with _make_user(handler) as c:
+            _patch(c, description=None)
+            result = _patch(c)
+        assert json.loads(captured[0].content) == {"description": None}
+        assert captured[1].content == b"{}"
+        assert isinstance(result, ClientApplicationDetail)
+
+    @pytest.mark.parametrize("key", ["name", "quota_config"])
+    def test_none_is_sent_as_null_and_refused_by_the_server(self, key: str) -> None:
+        captured: list[httpx.Request] = []
+        body = error_envelope("validation_422")
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            captured.append(req)
+            return httpx.Response(422, json=body)
+
+        with _make_user(handler) as c, pytest.raises(InvalidInput) as exc:
+            _patch(c, **{key: None})
+        assert json.loads(captured[0].content) == {key: None}
+        assert exc.value.http_status == 422
+
+    def test_an_empty_quota_config_is_sent(self) -> None:
+        captured: list[httpx.Request] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            captured.append(req)
+            return httpx.Response(200, json=_detail_body())
+
+        with _make_user(handler) as c:
+            _patch(c, quota_config={})
+        assert json.loads(captured[0].content) == {"quota_config": {}}
+
+    def test_the_web_only_fields_have_no_argument(self) -> None:
+        params = inspect.signature(ClientApplicationsAPI.update).parameters
+        assert set(params) == {
+            "self",
+            "client_application_id",
+            "name",
+            "description",
+            "quota_config",
+        }
+
+
 class TestFixtureParsing:
     def test_list(self) -> None:
         with _make_user(lambda req: httpx.Response(200, json=_list_body())) as c:
@@ -419,6 +524,16 @@ class TestStrictParsing:
         ):
             c.client_applications.get(7)
 
+    def test_update_body_missing_grants(self) -> None:
+        body = _detail_body()
+        del body["grants"]
+        with (
+            _make_user(lambda req: httpx.Response(200, json=body)) as c,
+            pytest.raises(MalformedResponse) as exc,
+        ):
+            _patch(c, name="x")
+        assert "the server accepted the request" in exc.value.message
+
     def test_detail_body_that_is_not_an_object(self) -> None:
         with (
             _make_user(lambda req: httpx.Response(200, json=[])) as c,
@@ -511,6 +626,7 @@ _ERROR_CASES: list[Any] = [
         "client_application_not_found",
         ClientApplicationNotFound,
     ),
+    ("update", 404, "client_application_not_found", ClientApplicationNotFound),
     (
         "update_grant",
         404,
