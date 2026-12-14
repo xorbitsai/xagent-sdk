@@ -634,6 +634,171 @@ class ClientApplicationDetail(ClientApplication):
     grants: list[ClientApplicationGrant]
 
 
+class WebhookDeliveryState(StrEnum):
+    """Where one webhook delivery stands.
+
+    ``PENDING`` is queued for a first or another attempt and ``SENDING`` is
+    being sent now. ``DELIVERED`` was accepted by the receiver.
+    ``NEEDS_ATTENTION`` means the platform has stopped retrying it
+    automatically; it can be queued again by hand with
+    ``client_applications.webhooks.retry_delivery()`` or ``retry_attention()``.
+    These are the only four values; if the server ever sends another, the
+    methods that return deliveries raise ``MalformedResponse`` and the SDK
+    must be upgraded.
+    """
+
+    PENDING = "pending"
+    SENDING = "sending"
+    DELIVERED = "delivered"
+    NEEDS_ATTENTION = "needs_attention"
+
+
+class WebhookVerificationPurpose(StrEnum):
+    """Why a webhook handshake is waiting.
+
+    ``CREATE`` is the first handshake of a new subscription. ``URL_CHANGE``
+    is the handshake of a verified subscription whose address was changed.
+    These are the only two values; if the server ever sends another, the
+    methods that return subscriptions raise ``MalformedResponse`` and the SDK
+    must be upgraded.
+    """
+
+    CREATE = "create"
+    URL_CHANGE = "url_change"
+
+
+class WebhookVerificationStatus(StrEnum):
+    """Whether a waiting webhook handshake can still be answered.
+
+    ``PENDING`` can be answered until ``WebhookVerification.expires_at``;
+    ``EXPIRED`` has to be sent again. These are the only two values; if the
+    server ever sends another, the methods that return subscriptions raise
+    ``MalformedResponse`` and the SDK must be upgraded.
+    """
+
+    PENDING = "pending"
+    EXPIRED = "expired"
+
+
+class WebhookDisabledReason(StrEnum):
+    """The values of ``ClientApplicationWebhook.disabled_reason`` known to
+    this SDK.
+
+    ``DELIVERY_FAILURES`` means the platform disabled the subscription
+    because too many deliveries in a row failed. The field itself is a plain
+    ``str`` and is never converted to this class, so a reason a later server
+    adds reaches you unchanged; compare with ``==``.
+    """
+
+    DELIVERY_FAILURES = "delivery_failures"
+
+
+@dataclass(frozen=True)
+class WebhookVerification:
+    """The handshake a webhook subscription is waiting for
+    (``verification`` of ``ClientApplicationWebhook``).
+
+    The fields mirror the server's response one to one; every field is
+    always present, so a missing one is reported as ``MalformedResponse``.
+    ``url`` is the address the handshake was sent to. ``status`` is
+    ``EXPIRED`` once ``expires_at`` has passed; the handshake then has to be
+    sent again. ``resend_available_at`` is only a hint: sending it again
+    after that time can still be refused because of rate limits.
+    ``last_sent_at``, ``last_send_status_code`` and ``last_send_error_code``
+    record the latest send: the receiver's HTTP status, and a short code for
+    why a send failed. The error code is an open set; treat it as an opaque
+    string.
+    """
+
+    purpose: WebhookVerificationPurpose
+    url: str
+    status: WebhookVerificationStatus
+    created_at: datetime
+    expires_at: datetime
+    resend_available_at: datetime
+    last_sent_at: datetime | None
+    last_send_status_code: int | None
+    last_send_error_code: str | None
+
+
+@dataclass(frozen=True)
+class ClientApplicationWebhook:
+    """One webhook subscription of a client application
+    (``/v1/client-applications/{id}/webhooks``).
+
+    A subscription is an HTTPS address to which the platform pushes the
+    events listed in ``event_types``. The fields mirror the server's response
+    one to one; every field is always present, so a missing one is reported
+    as ``MalformedResponse``. The response carries neither a signing secret
+    nor the handshake code.
+
+    ``awaiting_verification`` is true while the address has not passed its
+    first handshake; ``enabled`` is then always false and no event is sent.
+    ``verification`` is the handshake being waited for -- the first one of a
+    new subscription, or the one after an address change -- and ``None`` when
+    there is none. While the handshake of an address change is open, ``url``
+    is still the old address, events still go to it, and the new address is
+    ``verification.url``.
+
+    ``disabled_reason`` says why the platform disabled the subscription, and
+    is ``None`` when it did not. It is a plain string, returned as sent: today
+    the only value is ``"delivery_failures"``
+    (``WebhookDisabledReason.DELIVERY_FAILURES``), sent when deliveries kept
+    failing, and a reason added later does not make parsing fail.
+    ``consecutive_failures`` counts the failures in a row.
+
+    ``event_types`` lists the events sent to the address. Today they are
+    ``message_sent``, ``response_completed``, ``response_empty`` and
+    ``response_failed``; more may be added later, and they are returned as
+    sent.
+    """
+
+    id: int
+    client_application_id: int
+    url: str
+    enabled: bool
+    awaiting_verification: bool
+    verification: WebhookVerification | None
+    event_types: list[str]
+    description: str | None
+    disabled_reason: str | None
+    consecutive_failures: int
+    last_delivery_at: datetime | None
+    last_failure_at: datetime | None
+    created_by_user_id: int | None
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True)
+class WebhookDelivery:
+    """One event sent to one webhook subscription
+    (``/v1/client-applications/{id}/webhooks/{webhook_id}/deliveries``).
+
+    The record does not contain the event itself. The fields mirror the
+    server's response one to one; every field is always present, so a missing
+    one is reported as ``MalformedResponse``. ``state`` is a
+    ``WebhookDeliveryState``; ``NEEDS_ATTENTION`` means the platform has
+    stopped retrying. ``event_type`` is returned as sent; more types may be
+    added later. ``last_status_code`` is the receiver's latest HTTP status
+    and ``last_error_code`` a short code for why the latest attempt failed
+    (for example ``timeout`` or ``http_5xx``). The error code is an open set;
+    treat it as an opaque string.
+    """
+
+    id: int
+    event_id: str
+    event_type: str
+    task_id: int
+    state: WebhookDeliveryState
+    attempt_count: int
+    last_status_code: int | None
+    last_error_code: str | None
+    created_at: datetime
+    delivered_at: datetime | None
+    terminal_at: datetime | None
+
+
 @dataclass(frozen=True)
 class CreateTaskResult:
     """``POST /v1/chat/tasks`` 202 payload.
@@ -1256,6 +1421,13 @@ class _McpServerDeleted:
 
 
 @dataclass(frozen=True)
+class _WebhookRetryAttention:
+    """``POST .../retry-attention`` body; only ``retried`` reaches the caller."""
+
+    retried: int
+
+
+@dataclass(frozen=True)
 class _AgentSkills:
     """``GET /v1/agents/{agent_id}/skills`` body; only ``skills`` reaches the caller."""
 
@@ -1281,6 +1453,10 @@ _MCP_SERVER_UNSHARE_ADAPTER = TypeAdapter(McpServerUnshareResult)
 _CLIENT_APPLICATION_LIST_ADAPTER = TypeAdapter(list[ClientApplication])
 _CLIENT_APPLICATION_DETAIL_ADAPTER = TypeAdapter(ClientApplicationDetail)
 _CLIENT_APPLICATION_GRANT_ADAPTER = TypeAdapter(ClientApplicationGrant)
+_WEBHOOK_LIST_ADAPTER = TypeAdapter(list[ClientApplicationWebhook])
+_WEBHOOK_DELIVERY_LIST_ADAPTER = TypeAdapter(list[WebhookDelivery])
+_WEBHOOK_DELIVERY_ADAPTER = TypeAdapter(WebhookDelivery)
+_WEBHOOK_RETRY_ATTENTION_ADAPTER = TypeAdapter(_WebhookRetryAttention)
 
 
 def _require_mapping(data: Any, what: str) -> dict[str, Any]:
@@ -1324,7 +1500,12 @@ def _validate_write(adapter: TypeAdapter[T], data: Any, what: str) -> T:
     it is and write nothing; ``mcp_servers.create()`` is not (a
     repeat gets ``ConnectorNameConflict``).
     ``agents.add_key()`` is not safe to resend: a second call adds another
-    key. ``client_applications.update()`` and
+    key. A resent ``client_applications.webhooks.retry_attention()`` queues
+    only the deliveries in ``NEEDS_ATTENTION`` at that moment (fix the
+    receiver before resending it), while a resent
+    ``client_applications.webhooks.retry_delivery()`` gets
+    ``WebhookStateConflict`` (``delivery_not_retryable``), which shows that
+    the first call took effect. ``client_applications.update()`` and
     ``client_applications.update_grant()`` can be resent;
     ``client_applications.grant()`` cannot be resent blindly: a repeat gets
     ``ClientApplicationGrantExists`` if the first call went through.
@@ -1371,6 +1552,23 @@ def _validate_read(adapter: TypeAdapter[T], data: Any, what: str) -> T:
             f"{what} response did not match the expected shape ({fields})",
             http_status=None,
         ) from exc
+
+
+def _parse_bare_list(adapter: TypeAdapter[list[T]], data: Any, what: str) -> list[T]:
+    """Parse a bare JSON array strictly, or raise ``MalformedResponse``.
+
+    A body that is not an array, or any entry that does not match, raises
+    ``MalformedResponse``: an empty list is a real answer, and a proxy's
+    error page must not be reported as one. ``what`` names the list in the
+    message either way.
+    """
+    if not isinstance(data, list):
+        raise MalformedResponse(
+            "malformed_response",
+            f"expected a JSON array for {what}, got {type(data).__name__}",
+            http_status=None,
+        )
+    return _validate_read(adapter, data, what)
 
 
 def _parse_user_principal(data: Any) -> UserPrincipal:
@@ -1745,14 +1943,7 @@ def _parse_client_application_list(data: Any) -> list[ClientApplication]:
     ``MalformedResponse``: an empty list is a real answer ("no client
     applications"), and a proxy's error page must not be reported as one.
     """
-    if not isinstance(data, list):
-        raise MalformedResponse(
-            "malformed_response",
-            "expected a JSON array for client application list, "
-            f"got {type(data).__name__}",
-            http_status=None,
-        )
-    return _validate_read(
+    return _parse_bare_list(
         _CLIENT_APPLICATION_LIST_ADAPTER, data, "client application list"
     )
 
@@ -1772,6 +1963,34 @@ def _parse_client_application_grant_write(
     data: Any, what: str
 ) -> ClientApplicationGrant:
     return _validate_write(_CLIENT_APPLICATION_GRANT_ADAPTER, data, what)
+
+
+def _parse_webhook_list(data: Any) -> list[ClientApplicationWebhook]:
+    """Parse the bare array returned by the webhook subscription list strictly.
+
+    A body that is not an array, or any entry that does not match, raises
+    ``MalformedResponse``: an empty list is a real answer ("no
+    subscriptions"), and a proxy's error page must not be reported as one.
+    """
+    return _parse_bare_list(_WEBHOOK_LIST_ADAPTER, data, "webhook subscription list")
+
+
+def _parse_webhook_delivery_list(data: Any) -> list[WebhookDelivery]:
+    """Parse the bare array returned by the webhook delivery list strictly
+    (same rules as ``_parse_webhook_list``)."""
+    return _parse_bare_list(
+        _WEBHOOK_DELIVERY_LIST_ADAPTER, data, "webhook delivery list"
+    )
+
+
+def _parse_webhook_delivery_write(data: Any, what: str) -> WebhookDelivery:
+    return _validate_write(_WEBHOOK_DELIVERY_ADAPTER, data, what)
+
+
+def _parse_webhook_retry_attention(data: Any) -> int:
+    return _validate_write(
+        _WEBHOOK_RETRY_ATTENTION_ADAPTER, data, "webhook retry-attention"
+    ).retried
 
 
 def _parse_agent_write(data: Any, what: str = "agent update") -> AgentDetail:

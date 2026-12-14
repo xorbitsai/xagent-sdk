@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "webhook_delivery_not_found",
+    "message": "Webhook delivery not found"
+  }
+}

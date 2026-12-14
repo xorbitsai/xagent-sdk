@@ -26,6 +26,18 @@ class XAgentError(Exception):
             None. ``0`` means the request can be retried at once, which is
             different from None (no advice), so test it with
             ``is not None``. Dates and other header forms are not read.
+        reason: ``error.reason`` in the V1 error envelope
+            (``{"error": {"code", "reason", "message"}}``), next to ``code``
+            and ``message``. A code that covers several states may send it
+            to say which one; the values depend on the code, and the ones
+            this SDK knows are listed on the exception class, such as
+            ``WebhookStateConflict``. Treat any other value as unknown. None
+            when the server sent none, sent one that is not a string, or the
+            error did not come from a V1 error envelope.
+            It is not ``details["reason"]``: some codes, such as the
+            connector errors, carry a reason inside ``details`` instead. The
+            two come from different places in the response and the SDK never
+            copies one into the other.
     """
 
     code: str
@@ -33,6 +45,7 @@ class XAgentError(Exception):
     http_status: int | None
     details: dict[str, Any] | None
     retry_after: int | None
+    reason: str | None
 
     def __init__(
         self,
@@ -42,6 +55,7 @@ class XAgentError(Exception):
         *,
         details: dict[str, Any] | None = None,
         retry_after: int | None = None,
+        reason: str | None = None,
     ) -> None:
         super().__init__(f"[{code}] {message}")
         self.code = code
@@ -49,6 +63,7 @@ class XAgentError(Exception):
         self.http_status = http_status
         self.details = details
         self.retry_after = retry_after
+        self.reason = reason
 
 
 # Server-mapped errors (V1 envelope stable codes).
@@ -332,7 +347,10 @@ class ClientApplicationNotFound(XAgentError):
     ``grant()``, ``revoke_grant()`` and ``update_grant()`` when the client
     application does not exist or belongs to another team, and when a write
     (``update()``, ``grant()``, ``revoke_grant()``, ``update_grant()``)
-    targets one that has been revoked.
+    targets one that has been revoked. The ``client_applications.webhooks``
+    methods raise it in the same way: ``list()`` and ``list_deliveries()``
+    only when the application does not exist or belongs to another team, and
+    the other methods also when it is revoked.
     """
 
 
@@ -376,9 +394,45 @@ class AgentNotPublished(XAgentError):
 class TeamAdminRequired(XAgentError):
     """HTTP 403, code ``team_admin_required``.
 
-    Raised by every ``UserClient.client_applications`` method when the key
-    holder is not an administrator of a team, or is not in any team. A
-    platform administrator's key raises ``InvalidAPIKey`` instead.
+    Raised by every ``UserClient.client_applications`` method, including
+    those of ``client_applications.webhooks``, when the key holder is not an
+    administrator of a team, or is not in any team. A platform
+    administrator's key raises ``InvalidAPIKey`` instead.
+    """
+
+
+class WebhookNotFound(XAgentError):
+    """HTTP 404, code ``webhook_not_found``.
+
+    Raised by the ``UserClient.client_applications.webhooks`` methods that
+    take a ``webhook_id`` when the subscription does not exist, belongs to
+    another client application, or has already been deleted.
+    """
+
+
+class WebhookDeliveryNotFound(XAgentError):
+    """HTTP 404, code ``webhook_delivery_not_found``.
+
+    Raised by ``UserClient.client_applications.webhooks.retry_delivery()``
+    when the delivery does not exist or belongs to another subscription.
+    """
+
+
+class WebhookStateConflict(XAgentError):
+    """HTTP 409, code ``webhook_state_conflict``.
+
+    Raised when the state of a webhook subscription or of one of its
+    deliveries does not allow the call. ``reason`` (not
+    ``details["reason"]``) says which state it is:
+
+    - ``subscription_disabled``: ``retry_delivery()`` or ``retry_attention()``
+      was called on a subscription that is disabled; re-enable it in the web
+      app first.
+    - ``delivery_not_retryable``: ``retry_delivery()`` was called on a
+      delivery that does not need attention. This includes a repeat of a
+      call that already succeeded.
+
+    Treat any other string as an unknown reason.
     """
 
 
@@ -600,6 +654,21 @@ class MalformedResponse(XAgentError):
     through.
     ``revoke_grant()`` raises it when the response status is not the 204 the
     server sends, carrying that status on ``http_status``.
+
+    The ``UserClient.client_applications.webhooks`` methods ``list()``,
+    ``list_deliveries()``, ``retry_delivery()`` and ``retry_attention()``
+    raise it in the same three cases, and ``list()`` and
+    ``list_deliveries()`` never fold a wrong-shaped body into an empty list.
+    ``retry_delivery()`` and ``retry_attention()`` also raise it when a 200
+    body does not match the expected shape; the retry may already have been
+    queued by then. A repeated ``retry_attention()`` queues only the
+    deliveries in ``NEEDS_ATTENTION`` at that moment, while a repeated
+    ``retry_delivery()`` raises ``WebhookStateConflict``
+    (``delivery_not_retryable``) if the first call went through.
+    ``delete()`` raises it when the response status is not the 204 the server
+    sends, carrying that status on ``http_status``; the subscription may
+    already be deleted, and a repeated ``delete()`` then raises
+    ``WebhookNotFound``.
 
     ``TaskInfo.parsed()`` and ``RunResult.parsed()`` raise it when the
     structured result fields break the server's contract: a ``"ready"``
@@ -888,6 +957,9 @@ _CODE_MAP: dict[str, type[XAgentError]] = {
     "client_application_grant_owner_mismatch": ClientApplicationGrantOwnerMismatch,
     "agent_not_published": AgentNotPublished,
     "team_admin_required": TeamAdminRequired,
+    "webhook_not_found": WebhookNotFound,
+    "webhook_delivery_not_found": WebhookDeliveryNotFound,
+    "webhook_state_conflict": WebhookStateConflict,
 }
 
 
@@ -898,6 +970,8 @@ def from_response(resp: httpx.Response) -> XAgentError:
 
     Recognizes:
       - V1 envelope: ``{"error": {"code": ..., "message": ...}}``, with an
+        optional ``error.reason`` string next to ``code`` and ``message``,
+        kept as ``reason`` (anything that is not a string is dropped), and an
         optional ``details`` object that is kept on the exception (a
         ``details`` value that is not an object is dropped); the
         ``Retry-After`` response header is kept as ``retry_after`` when it
@@ -927,6 +1001,7 @@ def from_response(resp: httpx.Response) -> XAgentError:
         return InternalError("internal_error", _fallback_message(body), status)
 
     details = error_obj.get("details")
+    reason = error_obj.get("reason")
     cls = _CODE_MAP.get(code, InternalError)
     return cls(
         code,
@@ -934,6 +1009,7 @@ def from_response(resp: httpx.Response) -> XAgentError:
         status,
         details=details if isinstance(details, dict) else None,
         retry_after=_parse_retry_after(resp.headers.get("retry-after")),
+        reason=reason if isinstance(reason, str) else None,
     )
 
 

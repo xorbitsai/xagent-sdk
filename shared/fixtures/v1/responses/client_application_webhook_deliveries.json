@@ -1,0 +1,28 @@
+[
+  {
+    "id": 502,
+    "event_id": "evt_0002",
+    "event_type": "response_completed",
+    "task_id": 9001,
+    "state": "needs_attention",
+    "attempt_count": 8,
+    "last_status_code": 500,
+    "last_error_code": "http_5xx",
+    "created_at": "2026-11-19T10:00:00Z",
+    "delivered_at": null,
+    "terminal_at": "2026-11-19T12:00:00Z"
+  },
+  {
+    "id": 501,
+    "event_id": "evt_0001",
+    "event_type": "response_failed",
+    "task_id": 9000,
+    "state": "delivered",
+    "attempt_count": 1,
+    "last_status_code": 200,
+    "last_error_code": null,
+    "created_at": "2026-11-19T09:00:00Z",
+    "delivered_at": "2026-11-19T09:00:01Z",
+    "terminal_at": null
+  }
+]

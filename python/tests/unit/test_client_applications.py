@@ -494,6 +494,19 @@ class TestStrictParsing:
         ):
             c.client_applications.list()
 
+    @pytest.mark.parametrize(("body", "got"), [({"id": 1}, "dict"), ("text", "str")])
+    def test_list_body_that_is_not_an_array_names_the_list(
+        self, body: object, got: str
+    ) -> None:
+        with (
+            _make_user(lambda req: httpx.Response(200, json=body)) as c,
+            pytest.raises(MalformedResponse) as exc,
+        ):
+            c.client_applications.list()
+        assert exc.value.message == (
+            f"expected a JSON array for client application list, got {got}"
+        )
+
     def test_list_entry_missing_a_field_names_the_field(self) -> None:
         body = _list_body()
         del body[1]["client_id"]
