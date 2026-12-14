@@ -771,6 +771,37 @@ class ClientApplicationWebhook:
 
 
 @dataclass(frozen=True)
+class WebhookSendResult:
+    """How the handshake sent by a call ended
+    (``send_result`` of ``ClientApplicationWebhookSent``).
+
+    ``status_code`` is the receiver's HTTP status, and ``None`` when the
+    receiver gave no response. ``error_code`` is ``None`` for a 2xx answer and
+    otherwise a short code for why the send failed; it is an open set, so
+    treat it as an opaque string. A handshake that was not delivered does not
+    make the call fail: the subscription is saved either way, and
+    ``client_applications.webhooks.resend_verification()`` sends it again once
+    the receiver is fixed.
+    """
+
+    status_code: int | None
+    error_code: str | None
+
+
+@dataclass(frozen=True)
+class ClientApplicationWebhookSent(ClientApplicationWebhook):
+    """A webhook subscription returned by a call that may have sent a handshake
+    (``webhooks.create()``, ``update()`` and ``resend_verification()``).
+
+    It is a ``ClientApplicationWebhook`` plus ``send_result``, which is always
+    present. ``send_result`` is ``None`` when the call did not send a
+    handshake, for example when it only changed the description.
+    """
+
+    send_result: WebhookSendResult | None
+
+
+@dataclass(frozen=True)
 class WebhookDelivery:
     """One event sent to one webhook subscription
     (``/v1/client-applications/{id}/webhooks/{webhook_id}/deliveries``).
@@ -1453,6 +1484,8 @@ _MCP_SERVER_UNSHARE_ADAPTER = TypeAdapter(McpServerUnshareResult)
 _CLIENT_APPLICATION_LIST_ADAPTER = TypeAdapter(list[ClientApplication])
 _CLIENT_APPLICATION_DETAIL_ADAPTER = TypeAdapter(ClientApplicationDetail)
 _CLIENT_APPLICATION_GRANT_ADAPTER = TypeAdapter(ClientApplicationGrant)
+_WEBHOOK_ADAPTER = TypeAdapter(ClientApplicationWebhook)
+_WEBHOOK_SENT_ADAPTER = TypeAdapter(ClientApplicationWebhookSent)
 _WEBHOOK_LIST_ADAPTER = TypeAdapter(list[ClientApplicationWebhook])
 _WEBHOOK_DELIVERY_LIST_ADAPTER = TypeAdapter(list[WebhookDelivery])
 _WEBHOOK_DELIVERY_ADAPTER = TypeAdapter(WebhookDelivery)
@@ -1505,7 +1538,14 @@ def _validate_write(adapter: TypeAdapter[T], data: Any, what: str) -> T:
     receiver before resending it), while a resent
     ``client_applications.webhooks.retry_delivery()`` gets
     ``WebhookStateConflict`` (``delivery_not_retryable``), which shows that
-    the first call took effect. ``client_applications.update()`` and
+    the first call took effect. ``client_applications.webhooks.create()``
+    cannot be resent blindly (a repeat creates another subscription, so call
+    ``list()`` first), while ``client_applications.webhooks.update()`` can
+    (the same new address does not get another handshake). A resent
+    ``verify()`` gets ``WebhookStateConflict`` (``no_pending_verification``),
+    which shows that the first call succeeded, and every call of
+    ``resend_verification()`` sends a new handshake and voids the previous
+    handshake code. ``client_applications.update()`` and
     ``client_applications.update_grant()`` can be resent;
     ``client_applications.grant()`` cannot be resent blindly: a repeat gets
     ``ClientApplicationGrantExists`` if the first call went through.
@@ -1981,6 +2021,14 @@ def _parse_webhook_delivery_list(data: Any) -> list[WebhookDelivery]:
     return _parse_bare_list(
         _WEBHOOK_DELIVERY_LIST_ADAPTER, data, "webhook delivery list"
     )
+
+
+def _parse_webhook_write(data: Any, what: str) -> ClientApplicationWebhook:
+    return _validate_write(_WEBHOOK_ADAPTER, data, what)
+
+
+def _parse_webhook_sent_write(data: Any, what: str) -> ClientApplicationWebhookSent:
+    return _validate_write(_WEBHOOK_SENT_ADAPTER, data, what)
 
 
 def _parse_webhook_delivery_write(data: Any, what: str) -> WebhookDelivery:

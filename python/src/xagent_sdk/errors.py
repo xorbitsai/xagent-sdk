@@ -106,6 +106,12 @@ class RateLimited(XAgentError):
     another listing turns up in time (the slots are shared by all key
     holders). ``retry_after`` is then the number of seconds the server
     suggests waiting before trying again.
+
+    ``UserClient.client_applications.webhooks.create()``, ``update()`` (when
+    the address changes) and ``resend_verification()`` raise it when they
+    would send more handshakes than the limits per application or per team
+    allow. ``retry_after`` is the suggested wait in seconds, and nothing was
+    saved.
     """
 
 
@@ -425,9 +431,19 @@ class WebhookStateConflict(XAgentError):
     deliveries does not allow the call. ``reason`` (not
     ``details["reason"]``) says which state it is:
 
+    - ``not_verified``: ``webhooks.update(..., enabled=True)`` was called on
+      a subscription that has not passed its first handshake; call
+      ``verify()`` first.
+    - ``no_pending_verification``: ``verify()`` or ``resend_verification()``
+      was called when no handshake is waiting. For ``verify()`` this
+      includes a repeat of a call that already succeeded.
+    - ``verification_expired``: ``verify()`` was called after the handshake
+      expired; call ``resend_verification()`` first.
+    - ``verification_url_changed``: ``verify()`` was called after the
+      subscription's address changed; call ``resend_verification()`` first.
     - ``subscription_disabled``: ``retry_delivery()`` or ``retry_attention()``
-      was called on a subscription that is disabled; re-enable it in the web
-      app first.
+      was called on a subscription that is disabled; enable it with
+      ``webhooks.update(..., enabled=True)`` first.
     - ``delivery_not_retryable``: ``retry_delivery()`` was called on a
       delivery that does not need attention. This includes a repeat of a
       call that already succeeded.
@@ -534,6 +550,11 @@ class TemporarilyUnavailable(XAgentError):
     team changed while the request was running. Nothing was written and
     ``details`` is None; retrying applies the unshare to the caller's
     current team.
+
+    ``UserClient.client_applications.webhooks.create()``, ``update()`` (when
+    the address changes) and ``resend_verification()`` raise it when the
+    platform is busy sending handshakes. ``retry_after`` is the suggested
+    wait in seconds, and nothing was saved.
     """
 
 
@@ -669,6 +690,17 @@ class MalformedResponse(XAgentError):
     sends, carrying that status on ``http_status``; the subscription may
     already be deleted, and a repeated ``delete()`` then raises
     ``WebhookNotFound``.
+
+    ``webhooks.create()``, ``update()``, ``verify()`` and
+    ``resend_verification()`` raise it in the same three cases, and also when
+    a 200 or 201 body does not match the expected shape; the server has
+    accepted the call by then. After ``create()`` call ``list()`` before
+    sending it again, because a repeat creates another subscription.
+    ``update()`` can be repeated safely. After ``verify()`` call ``list()`` to
+    see the state; a repeat raises ``WebhookStateConflict``
+    (``no_pending_verification``) if the first call went through.
+    ``resend_verification()`` may already have sent a handshake, and the
+    previous challenge no longer works.
 
     ``TaskInfo.parsed()`` and ``RunResult.parsed()`` raise it when the
     structured result fields break the server's contract: a ``"ready"``

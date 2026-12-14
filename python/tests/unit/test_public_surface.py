@@ -44,6 +44,8 @@ EXPECTED_SURFACE: set[str] = {
     "ClientApplicationDetail",
     "ClientApplicationGrant",
     "ClientApplicationWebhook",
+    "ClientApplicationWebhookSent",
+    "WebhookSendResult",
     "WebhookVerification",
     "WebhookDelivery",
     # Runtime dataclasses
