@@ -4,7 +4,8 @@ A client application is an external access identity that a team
 administrator creates in the web app. Granting an agent to it lets the
 customer's own system call that agent through the application. This
 namespace lets a team administrator's personal key read the team's client
-applications and manage which agents are granted to them.
+applications, change their name, description and quota with ``update()``,
+and manage which agents are granted to them.
 
 This module is internal -- consumers reach it via
 ``user_client.client_applications`` -- so the class is exported via the user
@@ -69,15 +70,29 @@ def _grant_path(client_application_id: int, grant_id: int) -> str:
     return f"{_application_path(client_application_id)}/grants/{index}"
 
 
+def _quota_config_argument(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """Copy ``quota_config`` into a plain dict for the request body.
+
+    ``None`` stays ``None`` and is sent as ``null``. Anything that is not a
+    mapping raises ``TypeError`` before any request: ``dict()`` would accept
+    a list of pairs, or turn ``[]`` or ``""`` into ``{}``, which removes
+    every sub-quota.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise TypeError(f"quota_config must be a mapping, not {type(value).__name__}")
+    return dict(value)
+
+
 class ClientApplicationsAPI:
     """The ``user_client.client_applications`` namespace.
 
     Only available on Xagent Cloud; a self-hosted server answers 404. A
     self-hosted server that also serves the web app can answer 405 to the
-    methods that write instead. Neither
-    answer has a V1 error envelope, so both surface as ``InternalError``
-    carrying that status on ``http_status``, not as
-    ``ClientApplicationNotFound``.
+    methods that write instead. Neither answer has a V1 error envelope, so
+    both surface as ``InternalError`` carrying that status on
+    ``http_status``, not as ``ClientApplicationNotFound``.
 
     Only the personal key of a team administrator can use it. A key whose
     holder is a team member but not an administrator, or is in no team,
@@ -184,11 +199,16 @@ class ClientApplicationsAPI:
         (HTTP 422), as is any other value the server does not accept.
 
         ``quota_config`` replaces the whole object; send every key you want
-        to keep. ``{}`` removes all sub-quotas. To change one key, read the
-        application with ``get()``, change a copy of ``app.quota_config``
-        and pass the copy back. ``agent_executions_per_month``, when present,
-        must be a non-negative integer, otherwise the server answers
-        ``InvalidInput``.
+        to keep. ``{}`` removes all sub-quotas. Any mapping is accepted and
+        copied; anything else except ``None``, such as a list or a string,
+        raises ``TypeError`` before any request is sent, so it is never read
+        as ``{}``. To change one key, read the application with ``get()``,
+        change a copy of ``app.quota_config`` and pass the copy back. There
+        is no conflict detection: of two concurrent writers the later one
+        wins, so a quota change someone else makes between your ``get()``
+        and ``update()`` is overwritten. ``agent_executions_per_month``,
+        when present, must be a non-negative integer, otherwise the server
+        answers ``InvalidInput``.
 
         The policy and the token refresh webhook address cannot be changed
         here, only in the web app; this method has no argument for them.
@@ -201,7 +221,8 @@ class ClientApplicationsAPI:
 
         Raises:
             TypeError: ``client_application_id`` is not an integer or is a
-                ``bool``; raised before any request is sent.
+                ``bool``, or ``quota_config`` is neither a mapping nor
+                ``None``; raised before any request is sent.
             ClientApplicationNotFound: the application does not exist,
                 belongs to another team, or is revoked.
             TeamAdminRequired: the key holder is not a team administrator.
@@ -223,7 +244,7 @@ class ClientApplicationsAPI:
         if description is not _UNSET:
             body["description"] = description
         if quota_config is not _UNSET:
-            body["quota_config"] = None if quota_config is None else dict(quota_config)
+            body["quota_config"] = _quota_config_argument(quota_config)
         resp = self._client._request("PATCH", path, json=body)
         return _parse_client_application_write(
             _json_body(resp, "client application update"),

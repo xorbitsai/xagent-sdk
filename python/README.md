@@ -126,7 +126,8 @@ Persist it to a secret manager before discarding the
   administrator creates in the web app; it has a ``client_id``. Once an
   agent is granted to it, the customer's own system can call that agent
   through the application. ``UserClient.client_applications`` reads the
-  team's applications and manages those grants (Xagent Cloud only).
+  team's applications, changes their name, description and quota, and
+  manages those grants (Xagent Cloud only).
 - **Agent**: a server-side template instance (system prompt + tools +
   model config). Created via ``UserClient.agents.create()`` or
   ``UserClient.agents.create_from_template()``.
@@ -1325,11 +1326,11 @@ with UserClient() as user:
 
 This is available only on Xagent Cloud. A self-hosted server answers 404;
 one that also serves the web app can answer 405 to the methods that write
-instead. Neither answer has an error
-envelope, so both raise `InternalError` with that status on `http_status`,
-not `ClientApplicationNotFound`. Only the personal key of a team administrator
-works: a team member who is not an administrator, or a holder in no team, gets
-`TeamAdminRequired`; a platform administrator's key gets `InvalidAPIKey`.
+instead. Neither answer has an error envelope, so both raise `InternalError`
+with that status on `http_status`, not `ClientApplicationNotFound`. Only the
+personal key of a team administrator works: a team member who is not an
+administrator, or a holder in no team, gets `TeamAdminRequired`; a platform
+administrator's key gets `InvalidAPIKey`.
 
 `update_grant()` sends only the arguments you pass. None of them accepts
 `None`, and calling it with no argument at all is refused with `InvalidInput`.
@@ -1359,10 +1360,14 @@ with UserClient() as user:
 ```
 
 `update()` sends only the arguments you pass. `quota_config` replaces the whole
-object; send every key you want to keep. `{}` removes all sub-quotas.
-`description=None` clears the description; `name` and `quota_config` do not
-accept `None`. The policy and the token refresh address can only be changed in
-the web app. A revoked application raises `ClientApplicationNotFound`.
+object; send every key you want to keep. `{}` removes all sub-quotas. There is
+no conflict detection: of two concurrent writers the later one wins, so a quota
+change someone else makes between your `get()` and `update()` is overwritten.
+A `quota_config` that is neither a mapping nor `None`, such as a list or a
+string, raises `TypeError` before any request is sent. `description=None`
+clears the description; `name` and `quota_config` do not accept `None`. The
+policy and the token refresh address can only be changed in the web app. A
+revoked application raises `ClientApplicationNotFound`.
 
 ## API reference
 
@@ -1417,7 +1422,7 @@ can reach.
 | `user.models.list()` | `list[ModelInfo]` | GET `/v1/models`; every model you can use, of every category, in server order; only `category="llm"` models take effect in an agent's model slots, and `agents.get()` lists a slot holding another category in `unresolved_models`; a body that is not an array of models raises `MalformedResponse` (never `[]`) |
 | `user.client_applications.list(status=None)` | `list[ClientApplication]` | GET `/v1/client-applications`; your team's applications in server order, without their grants; `status` (`ClientApplicationStatus` or `"active"` / `"revoked"`) is sent as given and any other value → `InvalidInput` (422); a body that is not an array of applications raises `MalformedResponse` (never `[]`); not a team administrator → `TeamAdminRequired` (a platform administrator's key → `InvalidAPIKey`); a self-hosted server answers 404 → `InternalError` |
 | `user.client_applications.get(client_application_id)` | `ClientApplicationDetail` | GET `/v1/client-applications/{client_application_id}`; the application with its `grants` (`[]` when none); an id that is not an integer, or is a `bool`, raises `TypeError` before any request; 404 → `ClientApplicationNotFound` (also for another team's application); revoked applications can be read |
-| `user.client_applications.update(client_application_id, *, name=..., description=..., quota_config=...)` | `ClientApplicationDetail` | PATCH `/v1/client-applications/{client_application_id}`; only the arguments you pass are sent, and none at all returns the application unchanged; `quota_config` replaces the whole object (`{}` removes all sub-quotas); `description=None` clears the description, while `name=None` and `quota_config=None` are refused; a value the server does not accept → `InvalidInput` (422); 404 → `ClientApplicationNotFound` (also for a revoked application); sending the same arguments again is safe |
+| `user.client_applications.update(client_application_id, *, name=..., description=..., quota_config=...)` | `ClientApplicationDetail` | PATCH `/v1/client-applications/{client_application_id}`; only the arguments you pass are sent, and none at all returns the application unchanged; `quota_config` replaces the whole object (`{}` removes all sub-quotas), and the later of two writers wins; a `quota_config` that is neither a mapping nor `None`, or an id that is not an integer or is a `bool`, raises `TypeError` before any request; `description=None` clears the description, while `name=None` and `quota_config=None` are refused; a value the server does not accept → `InvalidInput` (422); 404 → `ClientApplicationNotFound` (also for a revoked application); sending the same arguments again is safe |
 | `user.client_applications.grant(client_application_id, agent_id)` | `ClientApplicationGrant` | POST `/v1/client-applications/{client_application_id}/grants`; the agent must be yours, in the application's team and published; the new grant has the three session switches off and `session_process_view="show"`; 404 → `ClientApplicationNotFound` (also for a revoked application) or `AgentNotFound`; 409 → `AgentNotPublished`, `ClientApplicationGrantExists` or `ClientApplicationGrantOwnerMismatch`; not idempotent: after a timeout call `get()` before sending it again |
 | `user.client_applications.revoke_grant(client_application_id, grant_id)` | `None` | DELETE `/v1/client-applications/{client_application_id}/grants/{grant_id}`; the server answers 204 with no body, any other success status raises `MalformedResponse`; 404 → `ClientApplicationNotFound` or `ClientApplicationGrantNotFound` (also when the grant is already gone) |
 | `user.client_applications.update_grant(client_application_id, grant_id, *, session_file_uploads_enabled=..., session_conversation_history_enabled=..., session_voice_enabled=..., session_process_view=...)` | `ClientApplicationGrant` | PATCH `/v1/client-applications/{client_application_id}/grants/{grant_id}`; only the arguments you pass are sent; none accepts `None` and passing none at all is refused, both → `InvalidInput` (422); `session_process_view` is `"show"`, `"collapsed"` or `"hidden"`; sending the same arguments again is safe; 404 → `ClientApplicationNotFound` or `ClientApplicationGrantNotFound` |

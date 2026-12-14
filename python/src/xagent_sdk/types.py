@@ -533,7 +533,7 @@ class ClientApplicationStatus(StrEnum):
     ``ACTIVE`` applications can be changed. A ``REVOKED`` application
     is still returned by ``client_applications.list()`` and ``get()``, but
     every change to it is refused. These are the only two values; if the
-    server ever sends another, ``list()`` and ``get()`` raise
+    server ever sends another, ``list()``, ``get()`` and ``update()`` raise
     ``MalformedResponse`` and the SDK must be upgraded.
     """
 
@@ -547,8 +547,9 @@ class SessionProcessView(StrEnum):
     ``SHOW`` draws the steps, ``COLLAPSED`` draws them folded by default and
     ``HIDDEN`` draws none. It only changes how the chat window looks. These
     are the only three values; if the server ever sends another,
-    ``client_applications.get()``, ``grant()`` and ``update_grant()`` raise
-    ``MalformedResponse`` and the SDK must be upgraded.
+    ``client_applications.get()``, ``update()``, ``grant()`` and
+    ``update_grant()`` raise ``MalformedResponse`` and the SDK must be
+    upgraded.
     """
 
     SHOW = "show"
@@ -623,9 +624,10 @@ class ClientApplication:
 
 @dataclass(frozen=True)
 class ClientApplicationDetail(ClientApplication):
-    """One client application with its grants
-    (``GET /v1/client-applications/{id}``).
+    """One client application with its grants.
 
+    ``client_applications.get()`` (``GET /v1/client-applications/{id}``)
+    and ``update()`` (``PATCH /v1/client-applications/{id}``) return it.
     ``grants`` is always present; it is ``[]`` when no agent is granted yet.
     """
 

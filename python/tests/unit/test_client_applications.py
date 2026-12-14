@@ -431,6 +431,27 @@ class TestUpdateBody:
         }
 
 
+class TestQuotaConfigThatIsNotAMapping:
+    @pytest.mark.parametrize(
+        "value",
+        [[], "", [("k", 1)], "ab", 5],
+        ids=["empty-list", "empty-str", "list-of-pairs", "str", "int"],
+    )
+    def test_raises_before_any_request(self, value: object) -> None:
+        calls: list[httpx.Request] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            calls.append(req)
+            return httpx.Response(200, json=_detail_body())
+
+        with (
+            _make_user(handler) as c,
+            pytest.raises(TypeError, match="^quota_config must be a mapping"),
+        ):
+            _patch(c, quota_config=value)
+        assert calls == []
+
+
 class TestFixtureParsing:
     def test_list(self) -> None:
         with _make_user(lambda req: httpx.Response(200, json=_list_body())) as c:
