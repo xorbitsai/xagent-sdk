@@ -530,10 +530,10 @@ class McpServerTools:
 class ClientApplicationStatus(StrEnum):
     """The state of a client application.
 
-    ``ACTIVE`` applications accept grant changes. A ``REVOKED`` application
+    ``ACTIVE`` applications can be changed. A ``REVOKED`` application
     is still returned by ``client_applications.list()`` and ``get()``, but
-    changing its grants is refused. These are the only two values; if the
-    server ever sends another, ``list()`` and ``get()`` raise
+    every change to it is refused. These are the only two values; if the
+    server ever sends another, ``list()``, ``get()`` and ``update()`` raise
     ``MalformedResponse`` and the SDK must be upgraded.
     """
 
@@ -547,8 +547,9 @@ class SessionProcessView(StrEnum):
     ``SHOW`` draws the steps, ``COLLAPSED`` draws them folded by default and
     ``HIDDEN`` draws none. It only changes how the chat window looks. These
     are the only three values; if the server ever sends another,
-    ``client_applications.get()``, ``grant()`` and ``update_grant()`` raise
-    ``MalformedResponse`` and the SDK must be upgraded.
+    ``client_applications.get()``, ``update()``, ``grant()`` and
+    ``update_grant()`` raise ``MalformedResponse`` and the SDK must be
+    upgraded.
     """
 
     SHOW = "show"
@@ -600,8 +601,10 @@ class ClientApplication:
     application is created.
 
     ``status`` is a ``ClientApplicationStatus``. ``policy`` and
-    ``quota_config`` are returned as stored. ``token_refresh_webhook_url``
-    is read-only here; it can only be changed in the web app.
+    ``quota_config`` are returned as stored. ``name``, ``description`` and
+    ``quota_config`` can be changed with ``client_applications.update()``;
+    ``policy`` only in the web app. ``token_refresh_webhook_url`` is
+    read-only here; it can only be changed in the web app.
     """
 
     id: int
@@ -621,9 +624,10 @@ class ClientApplication:
 
 @dataclass(frozen=True)
 class ClientApplicationDetail(ClientApplication):
-    """One client application with its grants
-    (``GET /v1/client-applications/{id}``).
+    """One client application with its grants.
 
+    ``client_applications.get()`` (``GET /v1/client-applications/{id}``)
+    and ``update()`` (``PATCH /v1/client-applications/{id}``) return it.
     ``grants`` is always present; it is ``[]`` when no agent is granted yet.
     """
 
@@ -1320,7 +1324,8 @@ def _validate_write(adapter: TypeAdapter[T], data: Any, what: str) -> T:
     it is and write nothing; ``mcp_servers.create()`` is not (a
     repeat gets ``ConnectorNameConflict``).
     ``agents.add_key()`` is not safe to resend: a second call adds another
-    key. ``client_applications.update_grant()`` can be resent;
+    key. ``client_applications.update()`` and
+    ``client_applications.update_grant()`` can be resent;
     ``client_applications.grant()`` cannot be resent blindly: a repeat gets
     ``ClientApplicationGrantExists`` if the first call went through.
     ``agents.replace_skills()`` is not: resending can lose the unresolved
@@ -1757,6 +1762,10 @@ def _parse_client_application_detail(data: Any) -> ClientApplicationDetail:
     return _validate_read(
         _CLIENT_APPLICATION_DETAIL_ADAPTER, _require_mapping(data, what), what
     )
+
+
+def _parse_client_application_write(data: Any, what: str) -> ClientApplicationDetail:
+    return _validate_write(_CLIENT_APPLICATION_DETAIL_ADAPTER, data, what)
 
 
 def _parse_client_application_grant_write(

@@ -4,7 +4,8 @@ A client application is an external access identity that a team
 administrator creates in the web app. Granting an agent to it lets the
 customer's own system call that agent through the application. This
 namespace lets a team administrator's personal key read the team's client
-applications and manage which agents are granted to them.
+applications, change their name, description and quota with ``update()``,
+and manage which agents are granted to them.
 
 This module is internal -- consumers reach it via
 ``user_client.client_applications`` -- so the class is exported via the user
@@ -12,6 +13,7 @@ client and not re-exported from ``xagent_sdk.__init__``.
 """
 
 import operator
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -26,6 +28,7 @@ from xagent_sdk.types import (
     _parse_client_application_detail,
     _parse_client_application_grant_write,
     _parse_client_application_list,
+    _parse_client_application_write,
 )
 
 if TYPE_CHECKING:
@@ -67,15 +70,29 @@ def _grant_path(client_application_id: int, grant_id: int) -> str:
     return f"{_application_path(client_application_id)}/grants/{index}"
 
 
+def _quota_config_argument(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """Copy ``quota_config`` into a plain dict for the request body.
+
+    ``None`` stays ``None`` and is sent as ``null``. Anything that is not a
+    mapping raises ``TypeError`` before any request: ``dict()`` would accept
+    a list of pairs, or turn ``[]`` or ``""`` into ``{}``, which removes
+    every sub-quota.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise TypeError(f"quota_config must be a mapping, not {type(value).__name__}")
+    return dict(value)
+
+
 class ClientApplicationsAPI:
     """The ``user_client.client_applications`` namespace.
 
     Only available on Xagent Cloud; a self-hosted server answers 404. A
-    self-hosted server that also serves the web app can answer 405 to
-    ``grant()``, ``revoke_grant()`` and ``update_grant()`` instead. Neither
-    answer has a V1 error envelope, so both surface as ``InternalError``
-    carrying that status on ``http_status``, not as
-    ``ClientApplicationNotFound``.
+    self-hosted server that also serves the web app can answer 405 to the
+    methods that write instead. Neither answer has a V1 error envelope, so
+    both surface as ``InternalError`` carrying that status on
+    ``http_status``, not as ``ClientApplicationNotFound``.
 
     Only the personal key of a team administrator can use it. A key whose
     holder is a team member but not an administrator, or is in no team,
@@ -86,12 +103,13 @@ class ClientApplicationsAPI:
     application of another team and one that does not exist both raise
     ``ClientApplicationNotFound``. A revoked application
     (``status == ClientApplicationStatus.REVOKED``) can still be read with
-    ``get()`` and appears in ``list()``, but ``grant()``, ``revoke_grant()``
-    and ``update_grant()`` on it raise ``ClientApplicationNotFound``.
+    ``get()`` and appears in ``list()``, but every method that changes it or
+    its grants raises ``ClientApplicationNotFound``.
 
     Creating an application, rotating its secret, revoking it, its OAuth
     settings, and changing its policy or token refresh webhook address can
     only be done in the web app; this namespace has no method for them.
+    ``update()`` changes its name, description and quota.
     """
 
     def __init__(self, client: "UserClient") -> None:
@@ -156,6 +174,81 @@ class ClientApplicationsAPI:
         resp = self._client._request("GET", path)
         return _parse_client_application_detail(
             _json_body(resp, "client application detail")
+        )
+
+    def update(
+        self,
+        client_application_id: int,
+        *,
+        name: str | _Unset = _UNSET,
+        description: str | None | _Unset = _UNSET,
+        quota_config: Mapping[str, Any] | _Unset = _UNSET,
+    ) -> ClientApplicationDetail:
+        """``PATCH /v1/client-applications/{client_application_id}`` -- change
+        the name, description or quota of a client application.
+
+        Only the arguments you pass are sent; one you leave out keeps its
+        stored value. Passing none at all sends an empty body, and the server
+        answers with the application unchanged.
+
+        ``name`` is trimmed by the server and must then be non-empty, at most
+        100 characters and free of control characters. ``description=None``
+        clears the description. Neither ``name`` nor ``quota_config`` accepts
+        ``None``: the type hints exclude it, and a ``None`` passed anyway is
+        sent as ``null`` and refused by the server with ``InvalidInput``
+        (HTTP 422), as is any other value the server does not accept.
+
+        ``quota_config`` replaces the whole object; send every key you want
+        to keep. ``{}`` removes all sub-quotas. Any mapping is accepted and
+        copied; anything else except ``None``, such as a list or a string,
+        raises ``TypeError`` before any request is sent, so it is never read
+        as ``{}``. To change one key, read the application with ``get()``,
+        change a copy of ``app.quota_config`` and pass the copy back. There
+        is no conflict detection: of two concurrent writers the later one
+        wins, so a quota change someone else makes between your ``get()``
+        and ``update()`` is overwritten. ``agent_executions_per_month``,
+        when present, must be a non-negative integer, otherwise the server
+        answers ``InvalidInput``.
+
+        The policy and the token refresh webhook address cannot be changed
+        here, only in the web app; this method has no argument for them.
+
+        Sending the same arguments again gives the same result, so a retry
+        after a timeout is safe.
+
+        Returns the application as it is stored after the change, with its
+        ``grants``.
+
+        Raises:
+            TypeError: ``client_application_id`` is not an integer or is a
+                ``bool``, or ``quota_config`` is neither a mapping nor
+                ``None``; raised before any request is sent.
+            ClientApplicationNotFound: the application does not exist,
+                belongs to another team, or is revoked.
+            TeamAdminRequired: the key holder is not a team administrator.
+            InvalidInput: a value is not accepted (for example ``None`` for
+                ``name`` or ``quota_config``, an empty name, or a quota value
+                that is not a non-negative integer), or the id is out of
+                range (HTTP 422).
+            InvalidAPIKey: the key is not accepted, or its holder is a
+                platform administrator.
+            MalformedResponse: the response status is not 200, the body is
+                not JSON, or it is not a client application object with its
+                grants. The change may already be stored; repeating the call
+                is safe.
+        """
+        path = _application_path(client_application_id)
+        body: dict[str, Any] = {}
+        if name is not _UNSET:
+            body["name"] = name
+        if description is not _UNSET:
+            body["description"] = description
+        if quota_config is not _UNSET:
+            body["quota_config"] = _quota_config_argument(quota_config)
+        resp = self._client._request("PATCH", path, json=body)
+        return _parse_client_application_write(
+            _json_body(resp, "client application update"),
+            "client application update",
         )
 
     def grant(
