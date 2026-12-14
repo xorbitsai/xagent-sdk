@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "webhook_state_conflict",
+    "reason": "subscription_disabled",
+    "message": "Enable the subscription before retrying its deliveries"
+  }
+}

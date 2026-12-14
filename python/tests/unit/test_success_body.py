@@ -10,8 +10,9 @@ these cases escapes as ``json.JSONDecodeError``, which is not an
 ``agents.get_connectors()`` and ``agents.replace_connectors()`` in
 ``test_agent_connectors.py``, and ``agents.get()`` and ``models.list()`` in
 ``test_agent_detail_models.py``. The client application methods are covered
-in ``test_client_applications.py``; ``revoke_grant()`` answers 204 and decodes
-no body.
+in ``test_client_applications.py`` and the webhook methods in
+``test_client_application_webhooks.py``; ``revoke_grant()`` and
+``webhooks.delete()`` answer 204 and decode no body.
 """
 
 import pathlib
@@ -27,6 +28,8 @@ from xagent_sdk.cloud import WorkspaceClient
 
 from .test_agent_connectors import _ROUTES as AGENT_CONNECTOR_ROUTES
 from .test_agent_detail_models import _ROUTES as AGENT_DETAIL_MODEL_ROUTES
+from .test_client_application_webhooks import _NO_CONTENT_METHODS as WEBHOOK_NO_CONTENT
+from .test_client_application_webhooks import _ROUTES as WEBHOOK_ROUTES
 from .test_client_applications import _NO_CONTENT_METHODS as CLIENT_APP_NO_CONTENT
 from .test_client_applications import _ROUTES as CLIENT_APP_ROUTES
 from .test_mcp_servers import _ROUTES as MCP_SERVER_ROUTES
@@ -231,4 +234,7 @@ def test_case_list_covers_every_helper_call() -> None:
         # revoke_grant answers 204 and decodes no body.
         + len(CLIENT_APP_ROUTES)
         - len(CLIENT_APP_NO_CONTENT)
+        # webhooks.delete answers 204 and decodes no body.
+        + len(WEBHOOK_ROUTES)
+        - len(WEBHOOK_NO_CONTENT)
     )

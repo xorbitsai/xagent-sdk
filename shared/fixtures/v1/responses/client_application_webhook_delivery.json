@@ -1,0 +1,13 @@
+{
+  "id": 502,
+  "event_id": "evt_0002",
+  "event_type": "response_completed",
+  "task_id": 9001,
+  "state": "pending",
+  "attempt_count": 0,
+  "last_status_code": null,
+  "last_error_code": null,
+  "created_at": "2026-11-19T10:00:00Z",
+  "delivered_at": null,
+  "terminal_at": null
+}

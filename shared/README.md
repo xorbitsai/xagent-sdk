@@ -55,6 +55,10 @@ row below.
 | `client_applications_list.json` | `GET /v1/client-applications` (200) | Bare JSON array of two client applications, one `active` and one `revoked`; the entries have no `grants` key. Built by hand from the server's response shape; ids and timestamps are fixed values |
 | `client_application_detail.json` | `GET /v1/client-applications/{id}` or `PATCH /v1/client-applications/{id}` (200) | One client application in the shape of a list entry plus `grants`, holding one grant. Built by hand; ids and timestamps are fixed values |
 | `client_application_grant.json` | `POST /v1/client-applications/{id}/grants` or `PATCH /v1/client-applications/{id}/grants/{grant_id}` (200) | One grant with the defaults a new grant has: the three session switches off and `session_process_view=show`. Built by hand; ids and timestamps are fixed values |
+| `client_application_webhooks_list.json` | `GET /v1/client-applications/{id}/webhooks` (200) | Bare JSON array of two webhook subscriptions: one verified but disabled by the platform (`disabled_reason=delivery_failures`) with an expired address-change handshake, and one new subscription awaiting its first handshake. Built by hand from the server's response shape; ids and timestamps are fixed values |
+| `client_application_webhook_deliveries.json` | `GET /v1/client-applications/{id}/webhooks/{webhook_id}/deliveries` (200) | Bare JSON array of two deliveries, newest first: one `needs_attention` and one `delivered`. Built by hand; ids and timestamps are fixed values |
+| `client_application_webhook_delivery.json` | `POST /v1/client-applications/{id}/webhooks/{webhook_id}/deliveries/{delivery_id}/retry` (200) | One delivery after it was queued again: `state=pending`, `attempt_count=0`. Built by hand; ids and timestamps are fixed values |
+| `client_application_webhook_retry_attention.json` | `POST /v1/client-applications/{id}/webhooks/{webhook_id}/retry-attention` (200) | `{"retried": 2}`: how many deliveries were queued again. Built by hand |
 | `create_task.json` | `POST /v1/chat/tasks` (202) | Older-server shape: initial `status=pending`, no `dispatch_class` |
 | `create_task_dispatch_class.json` | `POST /v1/chat/tasks` (202) | Current queued-server shape: `status=pending`, carries `run_id`, `state_version`, `control_state` and `dispatch_class` |
 | `create_task_response_format.json` | `POST /v1/chat/tasks` (202) | Current-server shape for a request with a `response_format`: also echoes `response_format_type=json_schema` and the format's `response_format_name` |
@@ -77,7 +81,7 @@ row below.
 | `steps_full.json` | `GET /v1/chat/tasks/{id}/steps` (200) | Wrapper with all four `Step` types present (`message`, `thinking`, `tool_call`, `agent_delegation`) |
 | `task_events_stream.json` | `GET /v1/chat/tasks/{id}/events` (200, `text/event-stream`) | Not a single response body -- `frames` is the ordered sequence of one connection: status, a `tool_call` step's start/complete pair, a `message.delta` sequence, `message.completed`, then the `task.completed` closing frame. `closing_frame_variants` is a separate, unordered list -- one connection cannot end three different ways, so `task.input_required` and `stream.error` live outside `frames` rather than pretending to follow it. Each client's test loader turns these into its own SSE wire bytes rather than storing the raw text directly, so the fixture stays language-agnostic; the server actually emits `event: <name>\ndata: <json>\n\n` (LF-terminated), and `\r\n` is equally legal SSE -- the Python suite exercises both wire forms against the same fixture data. |
 
-`DELETE /v1/client-applications/{id}/grants/{grant_id}` answers 204 with no body, so it has no fixture.
+`DELETE /v1/client-applications/{id}/grants/{grant_id}` and `DELETE /v1/client-applications/{id}/webhooks/{webhook_id}` answer 204 with no body, so they have no fixture.
 
 The `completion_outcome` key is in a task response only when the task's
 `response_format` sets `accept_partial`, so only the three `accept_partial`
@@ -148,7 +152,10 @@ Stable backend codes using the V1 envelope shape:
 | `client_application_grant_exists.json` | 409 | V1 envelope (raised by `UserClient.client_applications.grant()`). Built by hand, not captured |
 | `client_application_grant_owner_mismatch.json` | 409 | V1 envelope (raised by `UserClient.client_applications.grant()`). Built by hand, not captured |
 | `agent_not_published.json` | 409 | V1 envelope (raised by `UserClient.client_applications.grant()` for an agent that is not published). Built by hand, not captured |
-| `team_admin_required.json` | 403 | V1 envelope (raised by every `UserClient.client_applications` method when the key holder is not a team administrator). Built by hand, not captured |
+| `team_admin_required.json` | 403 | V1 envelope (raised by every `UserClient.client_applications` method, including those of `client_applications.webhooks`, when the key holder is not a team administrator). Built by hand, not captured |
+| `webhook_not_found.json` | 404 | V1 envelope (raised by the `UserClient.client_applications.webhooks` methods that take a `webhook_id`). Built by hand, not captured |
+| `webhook_delivery_not_found.json` | 404 | V1 envelope (raised by `UserClient.client_applications.webhooks.retry_delivery()`). Built by hand, not captured |
+| `webhook_state_conflict.json` | 409 | V1 envelope that carries the top-level `reason`, which the SDK reads into `reason` (`subscription_disabled` here; raised by `UserClient.client_applications.webhooks.retry_delivery()` and `retry_attention()`, and `retry_delivery()` can also send `delivery_not_retryable`). Built by hand, not captured |
 
 ## Usage from a language client
 

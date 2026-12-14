@@ -49,6 +49,9 @@ from xagent_sdk import (
     TemplateNotFound,
     TemporarilyUnavailable,
     TransportNotSupported,
+    WebhookDeliveryNotFound,
+    WebhookNotFound,
+    WebhookStateConflict,
     XAgentError,
 )
 from xagent_sdk.errors import _CODE_MAP, from_response
@@ -146,9 +149,12 @@ class TestFromResponseDetails:
     def test_every_mapped_class_accepts_details_and_retry_after(
         self, code: str
     ) -> None:
-        err = _CODE_MAP[code]("c", "m", 400, details={"a": 1}, retry_after=1)
+        err = _CODE_MAP[code](
+            "c", "m", 400, details={"a": 1}, retry_after=1, reason="r"
+        )
         assert err.details == {"a": 1}
         assert err.retry_after == 1
+        assert err.reason == "r"
         assert err.http_status == 400
 
 
@@ -276,6 +282,9 @@ class TestFromResponseStableCodes:
             ),
             (409, "agent_not_published", AgentNotPublished),
             (403, "team_admin_required", TeamAdminRequired),
+            (404, "webhook_not_found", WebhookNotFound),
+            (404, "webhook_delivery_not_found", WebhookDeliveryNotFound),
+            (409, "webhook_state_conflict", WebhookStateConflict),
         ],
     )
     def test_envelope_maps_to_subclass(
@@ -324,6 +333,103 @@ class TestConnectorInUseAgents:
         )
         assert err.agents == [{"foo": 1}]
         assert err.agents is not err.agents
+
+
+def _envelope_resp(error: dict[str, object], status: int = 409) -> httpx.Response:
+    return httpx.Response(status, json={"error": error}, request=_req())
+
+
+class TestFromResponseReason:
+    def test_the_top_level_reason_is_read(self) -> None:
+        err = from_response(
+            _envelope_resp(
+                {
+                    "code": "webhook_state_conflict",
+                    "reason": "not_verified",
+                    "message": "m",
+                }
+            )
+        )
+        assert isinstance(err, WebhookStateConflict)
+        assert err.reason == "not_verified"
+        assert err.details is None
+
+    def test_the_fixture_reason_is_read(self) -> None:
+        resp = httpx.Response(
+            409, json=error_envelope("webhook_state_conflict"), request=_req()
+        )
+        assert from_response(resp).reason == "subscription_disabled"
+
+    @pytest.mark.parametrize("value", [123, None, {}, [], True])
+    def test_a_reason_that_is_not_a_string_reads_as_none(self, value: object) -> None:
+        err = from_response(
+            _envelope_resp(
+                {"code": "webhook_state_conflict", "reason": value, "message": "m"}
+            )
+        )
+        assert isinstance(err, WebhookStateConflict)
+        assert err.reason is None
+
+    def test_a_missing_reason_reads_as_none(self) -> None:
+        err = from_response(
+            _envelope_resp({"code": "webhook_state_conflict", "message": "m"})
+        )
+        assert err.reason is None
+
+    def test_details_reason_and_top_level_reason_are_not_copied(self) -> None:
+        only_details = from_response(
+            _envelope_resp(
+                {
+                    "code": "connector_not_editable",
+                    "message": "m",
+                    "details": {"reason": "catalog"},
+                }
+            )
+        )
+        assert only_details.reason is None
+        assert only_details.details == {"reason": "catalog"}
+
+        both = from_response(
+            _envelope_resp(
+                {
+                    "code": "webhook_state_conflict",
+                    "reason": "not_verified",
+                    "message": "m",
+                    "details": {"reason": "other"},
+                }
+            )
+        )
+        assert both.reason == "not_verified"
+        assert both.details == {"reason": "other"}
+
+    def test_an_unknown_code_keeps_its_reason(self) -> None:
+        err = from_response(
+            _envelope_resp(
+                {"code": "forbidden", "reason": "insufficient_scope", "message": "m"},
+                status=403,
+            )
+        )
+        assert type(err) is InternalError
+        assert err.reason == "insufficient_scope"
+
+    @pytest.mark.parametrize(
+        ("status", "kwargs"),
+        [
+            (404, {"json": {"detail": "Not Found"}}),
+            (502, {"text": "<html>bad gateway</html>"}),
+        ],
+        ids=["no-envelope", "not-json"],
+    )
+    def test_responses_without_the_envelope_have_no_reason(
+        self, status: int, kwargs: dict[str, object]
+    ) -> None:
+        err = from_response(httpx.Response(status, request=_req(), **kwargs))  # type: ignore[arg-type]
+        assert err.reason is None
+
+    def test_the_constructor(self) -> None:
+        assert XAgentError("c", "m", 409).reason is None
+        assert XAgentError("c", "m", 409, reason="x").reason == "x"
+        assert str(XAgentError("c", "m", 409, reason="x")) == "[c] m"
 
 
 class TestCodeMapFixtures:

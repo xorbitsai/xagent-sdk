@@ -7,9 +7,12 @@ namespace lets a team administrator's personal key read the team's client
 applications, change their name, description and quota with ``update()``,
 and manage which agents are granted to them.
 
+The webhook subscriptions of an application are managed through the
+``client_applications.webhooks`` sub-namespace, which is also defined here.
+
 This module is internal -- consumers reach it via
-``user_client.client_applications`` -- so the class is exported via the user
-client and not re-exported from ``xagent_sdk.__init__``.
+``user_client.client_applications`` -- so the classes are exported via the
+user client and not re-exported from ``xagent_sdk.__init__``.
 """
 
 import operator
@@ -24,11 +27,18 @@ from xagent_sdk.types import (
     ClientApplicationDetail,
     ClientApplicationGrant,
     ClientApplicationStatus,
+    ClientApplicationWebhook,
     SessionProcessView,
+    WebhookDelivery,
+    WebhookDeliveryState,
     _parse_client_application_detail,
     _parse_client_application_grant_write,
     _parse_client_application_list,
     _parse_client_application_write,
+    _parse_webhook_delivery_list,
+    _parse_webhook_delivery_write,
+    _parse_webhook_list,
+    _parse_webhook_retry_attention,
 )
 
 if TYPE_CHECKING:
@@ -38,6 +48,9 @@ if TYPE_CHECKING:
 # class body, so a ``list[...]`` annotation on a later method cannot resolve
 # to the builtin type. Reference it through a module-scope alias instead.
 _ClientApplicationList = list[ClientApplication]
+# The same holds for ``ClientApplicationWebhooksAPI.list()``.
+_WebhookList = list[ClientApplicationWebhook]
+_WebhookDeliveryList = list[WebhookDelivery]
 
 
 def _integer_id(value: int) -> int:
@@ -68,6 +81,13 @@ def _grant_path(client_application_id: int, grant_id: int) -> str:
     """The URL path of one grant of a client application (same id rules)."""
     index = quote(str(_integer_id(grant_id)), safe="")
     return f"{_application_path(client_application_id)}/grants/{index}"
+
+
+def _webhook_path(client_application_id: int, webhook_id: int) -> str:
+    """The URL path of one webhook subscription of a client application (same
+    id rules)."""
+    index = quote(str(_integer_id(webhook_id)), safe="")
+    return f"{_application_path(client_application_id)}/webhooks/{index}"
 
 
 def _quota_config_argument(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -103,17 +123,19 @@ class ClientApplicationsAPI:
     application of another team and one that does not exist both raise
     ``ClientApplicationNotFound``. A revoked application
     (``status == ClientApplicationStatus.REVOKED``) can still be read with
-    ``get()`` and appears in ``list()``, but every method that changes it or
-    its grants raises ``ClientApplicationNotFound``.
+    ``get()`` and appears in ``list()``, but every method that changes it, its
+    grants or its webhook subscriptions raises ``ClientApplicationNotFound``.
 
     Creating an application, rotating its secret, revoking it, its OAuth
     settings, and changing its policy or token refresh webhook address can
     only be done in the web app; this namespace has no method for them.
-    ``update()`` changes its name, description and quota.
+    ``update()`` changes its name, description and quota. Its webhook
+    subscriptions are in ``webhooks``.
     """
 
     def __init__(self, client: "UserClient") -> None:
         self._client = client
+        self.webhooks = ClientApplicationWebhooksAPI(client)
 
     def list(
         self, status: ClientApplicationStatus | str | None = None
@@ -392,4 +414,213 @@ class ClientApplicationsAPI:
         return _parse_client_application_grant_write(
             _json_body(resp, "client application grant update"),
             "client application grant update",
+        )
+
+
+class ClientApplicationWebhooksAPI:
+    """The ``user_client.client_applications.webhooks`` namespace.
+
+    Webhook subscriptions of a client application, on Xagent Cloud only (see
+    ``ClientApplicationsAPI``). The same rules apply for self-hosted servers,
+    team administrators, and applications of another team or that do not
+    exist.
+
+    A revoked application can still be read: ``list()`` and
+    ``list_deliveries()`` work on it, and every other method raises
+    ``ClientApplicationNotFound``.
+    """
+
+    def __init__(self, client: "UserClient") -> None:
+        self._client = client
+
+    def list(self, client_application_id: int) -> _WebhookList:
+        """``GET /v1/client-applications/{id}/webhooks`` --
+        list the subscriptions of a client application.
+
+        Returns them ordered by id, oldest first. An empty list means the
+        application has no subscriptions.
+
+        Parsing is strict: if any entry does not match the expected shape,
+        the whole call raises ``MalformedResponse`` rather than returning a
+        partial list. A body that is not a JSON array also raises it; it is
+        never read as an empty list.
+
+        Raises:
+            TypeError: ``client_application_id`` is not an integer or is a
+                ``bool``; raised before any request is sent.
+            ClientApplicationNotFound: the application does not exist or
+                belongs to another team.
+            TeamAdminRequired: the key holder is not a team administrator.
+            InvalidInput: the id is outside the range the server accepts
+                (HTTP 422).
+            InvalidAPIKey: the key is not accepted, or its holder is a
+                platform administrator.
+            MalformedResponse: the response status is not 200, the body is
+                not JSON, or it is not an array of subscriptions.
+        """
+        path = _application_path(client_application_id) + "/webhooks"
+        resp = self._client._request("GET", path)
+        return _parse_webhook_list(_json_body(resp, "webhook subscription list"))
+
+    def delete(self, client_application_id: int, webhook_id: int) -> None:
+        """``DELETE /v1/client-applications/{id}/webhooks/{webhook_id}``
+        -- delete a subscription.
+
+        Returns ``None`` once the server answers 204, which carries no body.
+        The subscription's waiting handshake and its delivery records are
+        deleted with it. Any other success status (for example a redirect
+        this client does not follow, or a 200 from a proxy) raises
+        ``MalformedResponse`` carrying that status instead of being reported
+        as done. Calling it again for a subscription that is already gone
+        raises ``WebhookNotFound``.
+
+        Raises:
+            TypeError: an id is not an integer or is a ``bool``; raised
+                before any request is sent.
+            ClientApplicationNotFound: the application does not exist,
+                belongs to another team, or is revoked.
+            WebhookNotFound: the subscription does not exist or belongs to
+                another application (including one already deleted).
+            TeamAdminRequired: the key holder is not a team administrator.
+            InvalidInput: an id is outside the range the server accepts
+                (HTTP 422).
+            InvalidAPIKey: the key is not accepted, or its holder is a
+                platform administrator.
+            MalformedResponse: the response status is not 204. The
+                subscription may already be deleted; a repeated call then
+                raises ``WebhookNotFound``.
+        """
+        path = _webhook_path(client_application_id, webhook_id)
+        resp = self._client._request("DELETE", path)
+        _no_content(resp, "webhook subscription removal")
+
+    def list_deliveries(
+        self,
+        client_application_id: int,
+        webhook_id: int,
+        *,
+        state: WebhookDeliveryState | str | None = None,
+        limit: int | None = None,
+    ) -> _WebhookDeliveryList:
+        """``GET /v1/client-applications/{id}/webhooks/{webhook_id}/deliveries``
+        -- list the deliveries of a subscription.
+
+        Returns the newest first. A delivery record does not contain the event
+        itself. Pass ``state`` (a ``WebhookDeliveryState`` member or the same
+        string) to list only the deliveries in that state, and ``limit`` to
+        cap the number returned: 1 to 200, and the server returns 50 when it
+        is left out. Both values are sent as given; the SDK does not check
+        them, and the server answers ``InvalidInput`` (HTTP 422) for a state
+        or a limit it does not accept.
+
+        Parsing is strict: if any entry does not match the expected shape,
+        the whole call raises ``MalformedResponse`` rather than returning a
+        partial list. A body that is not a JSON array also raises it; it is
+        never read as an empty list.
+
+        Raises:
+            TypeError: an id is not an integer or is a ``bool``; raised
+                before any request is sent.
+            ClientApplicationNotFound: the application does not exist or
+                belongs to another team.
+            WebhookNotFound: the subscription does not exist or belongs to
+                another application.
+            TeamAdminRequired: the key holder is not a team administrator.
+            InvalidInput: ``state`` or ``limit`` is not accepted, or an id is
+                out of range (HTTP 422).
+            InvalidAPIKey: the key is not accepted, or its holder is a
+                platform administrator.
+            MalformedResponse: the response status is not 200, the body is
+                not JSON, or it is not an array of deliveries.
+        """
+        path = _webhook_path(client_application_id, webhook_id) + "/deliveries"
+        query = [
+            f"{key}={quote(str(value), safe='')}"
+            for key, value in (("state", state), ("limit", limit))
+            if value is not None
+        ]
+        if query:
+            path += "?" + "&".join(query)
+        resp = self._client._request("GET", path)
+        return _parse_webhook_delivery_list(_json_body(resp, "webhook delivery list"))
+
+    def retry_delivery(
+        self, client_application_id: int, webhook_id: int, delivery_id: int
+    ) -> WebhookDelivery:
+        """``POST .../webhooks/{webhook_id}/deliveries/{delivery_id}/retry`` under
+        ``/v1/client-applications/{client_application_id}`` -- queue one
+        delivery again.
+
+        Only a delivery whose state is ``WebhookDeliveryState.NEEDS_ATTENTION``
+        can be retried; its attempt count starts again. Returns the delivery
+        after the change, with the state ``PENDING``.
+
+        Raises:
+            TypeError: an id is not an integer or is a ``bool``; raised
+                before any request is sent.
+            ClientApplicationNotFound: the application does not exist,
+                belongs to another team, or is revoked.
+            WebhookNotFound: the subscription does not exist or belongs to
+                another application.
+            WebhookDeliveryNotFound: the delivery does not exist or belongs
+                to another subscription.
+            WebhookStateConflict: ``reason`` is ``"subscription_disabled"``
+                when the subscription is disabled, and
+                ``"delivery_not_retryable"`` when the delivery does not need
+                attention, which includes a repeat of a call that already
+                succeeded.
+            TeamAdminRequired: the key holder is not a team administrator.
+            InvalidInput: an id is outside the range the server accepts
+                (HTTP 422).
+            InvalidAPIKey: the key is not accepted, or its holder is a
+                platform administrator.
+            MalformedResponse: the response status is not 200, the body is
+                not JSON, or it is not a delivery object. The delivery may
+                already be queued; a repeated call then raises
+                ``WebhookStateConflict``.
+        """
+        index = quote(str(_integer_id(delivery_id)), safe="")
+        path = _webhook_path(client_application_id, webhook_id)
+        path += f"/deliveries/{index}/retry"
+        resp = self._client._request("POST", path)
+        return _parse_webhook_delivery_write(
+            _json_body(resp, "webhook delivery retry"),
+            "webhook delivery retry",
+        )
+
+    def retry_attention(self, client_application_id: int, webhook_id: int) -> int:
+        """``POST /v1/client-applications/{id}/webhooks/{webhook_id}/retry-attention``
+        -- queue every delivery that needs attention again.
+
+        Queues the deliveries of the subscription whose state is
+        ``WebhookDeliveryState.NEEDS_ATTENTION``, one batch at a time, and
+        returns the number it queued this time. When the result is greater
+        than 0 there may be more; call it again until it returns 0.
+
+        Sending it again is safe: it only queues deliveries that still need
+        attention.
+
+        Raises:
+            TypeError: an id is not an integer or is a ``bool``; raised
+                before any request is sent.
+            ClientApplicationNotFound: the application does not exist,
+                belongs to another team, or is revoked.
+            WebhookNotFound: the subscription does not exist or belongs to
+                another application.
+            WebhookStateConflict: ``reason`` is ``"subscription_disabled"``
+                when the subscription is disabled.
+            TeamAdminRequired: the key holder is not a team administrator.
+            InvalidInput: an id is outside the range the server accepts
+                (HTTP 422).
+            InvalidAPIKey: the key is not accepted, or its holder is a
+                platform administrator.
+            MalformedResponse: the response status is not 200, the body is
+                not JSON, or it does not carry the number retried. The
+                deliveries may already be queued; repeating the call is
+                safe.
+        """
+        path = _webhook_path(client_application_id, webhook_id) + "/retry-attention"
+        resp = self._client._request("POST", path)
+        return _parse_webhook_retry_attention(
+            _json_body(resp, "webhook delivery retry")
         )
