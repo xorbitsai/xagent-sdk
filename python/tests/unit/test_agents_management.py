@@ -696,25 +696,6 @@ class TestAgentSkills:
             assert c.agents.get_skills(7) == fixture["skills"]
 
     @pytest.mark.parametrize(
-        "call",
-        [
-            pytest.param(lambda a: a.get_skills("7/../8"), id="get_skills"),
-            pytest.param(lambda a: a.replace_skills("7/../8", []), id="replace_skills"),
-        ],
-    )
-    def test_a_string_agent_id_is_refused_before_any_request(self, call: Any) -> None:
-        captured: list[httpx.Request] = []
-
-        def handler(req: httpx.Request) -> httpx.Response:
-            captured.append(req)
-            return httpx.Response(200, json={})
-
-        with _make_user(handler) as c, pytest.raises(TypeError, match="integer"):
-            call(c.agents)
-
-        assert captured == []
-
-    @pytest.mark.parametrize(
         "body",
         [
             pytest.param(response("agent_skills_update"), id="fixture"),
@@ -739,8 +720,11 @@ class TestAgentSkills:
         assert result.unresolved_for_caller
 
 
-# Every method whose path comes from ``_agent_path``. ``True`` would
-# otherwise pass ``operator.index`` as id 1 and ``False`` as id 0.
+# Methods whose ``bool`` agent id is checked here. ``True`` would otherwise
+# pass ``operator.index`` as id 1 and ``False`` as id 0. ``rotate_key``,
+# ``list_keys``, ``revoke_key``, ``get_skills`` and ``replace_skills``, which
+# also build their path with ``_agent_path``, are checked in
+# ``test_agent_path_ids.py``.
 _AGENT_ID_CALLS: dict[str, Any] = {
     "get": lambda a, i: a.get(i),
     "update": lambda a, i: a.update(i, name="x"),
