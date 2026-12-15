@@ -53,6 +53,7 @@ from dataclasses import dataclass, field
 import httpx
 from pydantic import ValidationError
 
+from xagent_sdk._base import _task_path
 from xagent_sdk._http import (
     _STREAM_CONNECT_TIMEOUT,
     _STREAM_POOL_TIMEOUT,
@@ -864,7 +865,7 @@ def open_task_event_stream(
 
     connection = http.stream_lines(
         "GET",
-        f"/v1/chat/tasks/{task_id}/events",
+        _task_path(task_id) + "/events",
         connect_timeout=_clamped_leg(_STREAM_CONNECT_TIMEOUT, timeout),
         read_timeout=_clamped_leg(_STREAM_READ_TIMEOUT, timeout),
         write_timeout=_clamped_leg(_STREAM_WRITE_TIMEOUT, timeout),

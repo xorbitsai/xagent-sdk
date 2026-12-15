@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Any, Literal, overload
 
 from pydantic import BaseModel
 
-from xagent_sdk._base import _json_body
+from xagent_sdk._base import _json_body, _task_path
 from xagent_sdk._events import TaskEventStream, open_task_event_stream
 from xagent_sdk._structured import ModelT, expected_echo, prepare_task_format
 from xagent_sdk.errors import (
@@ -288,6 +288,9 @@ class TasksAPI:
         again to keep it. ``accept_partial`` follows the rules described on
         ``create()``. An ``UnsupportedFeature`` raised after the server
         accepted the turn carries this ``task_id``.
+
+        ``task_id`` must be an ``int`` and not a ``bool``; anything else
+        raises ``TypeError`` before a request is sent.
         """
         sent_format = prepare_task_format(response_format, accept_partial)
         if response_format is not None:
@@ -303,7 +306,7 @@ class TasksAPI:
         if response_format is not None:
             body["response_format"] = sent_format
         resp = self._client._request(
-            "POST", f"/v1/chat/tasks/{task_id}/messages", json=body
+            "POST", _task_path(task_id) + "/messages", json=body
         )
         raw = _json_body(resp, "task message", 202)
         appended = _parse_append(raw)
@@ -358,6 +361,8 @@ class TasksAPI:
         the question" is a partial mitigation, not a guarantee.
 
         Raises:
+            TypeError: ``task_id`` is not an integer or is a ``bool``;
+                raised before any request is sent.
             NoPendingInteraction: the task is not currently
                 ``WAITING_FOR_USER``: it is ``PENDING`` (has not started
                 running yet), ``PAUSED``, or already terminal
@@ -398,9 +403,7 @@ class TasksAPI:
             "agent_id": agent_id,
             "message": {"role": "user", "content": message},
         }
-        resp = self._client._request(
-            "POST", f"/v1/chat/tasks/{task_id}/reply", json=body
-        )
+        resp = self._client._request("POST", _task_path(task_id) + "/reply", json=body)
         return _parse_append(_json_body(resp, "task reply", 202))
 
     def cancel(self, task_id: int) -> CancelResult:
@@ -450,6 +453,8 @@ class TasksAPI:
           the generic failure text.
 
         Raises:
+            TypeError: ``task_id`` is not an integer or is a ``bool``;
+                raised before any request is sent.
             TaskNotFound: (404) the task does not exist or is not this
                 key's.
             TaskNotCancellable: (409) the task already ended without being
@@ -464,7 +469,7 @@ class TasksAPI:
                 also surfaces as this error; retrying does not help then.
             MalformedResponse: the success body did not match.
         """
-        resp = self._client._request("POST", f"/v1/chat/tasks/{task_id}/cancel")
+        resp = self._client._request("POST", _task_path(task_id) + "/cancel")
         # The one task write with two success statuses: applied, or accepted.
         applied = resp.status_code != 202
         body = _json_body(resp, "task cancel", 200 if applied else 202)
@@ -473,16 +478,22 @@ class TasksAPI:
     def get(self, task_id: int) -> TaskInfo:
         """``GET /v1/chat/tasks/{task_id}`` -- snapshot the current task
         row. ``output`` is populated once status reaches ``completed``.
+
+        ``task_id`` must be an ``int`` and not a ``bool``; anything else
+        raises ``TypeError`` before a request is sent.
         """
-        resp = self._client._request("GET", f"/v1/chat/tasks/{task_id}")
+        resp = self._client._request("GET", _task_path(task_id))
         return _parse_task_info(_json_body(resp, "task"))
 
     def steps(self, task_id: int) -> list[Step]:
         """``GET /v1/chat/tasks/{task_id}/steps`` -- full timeline so far
         in ``started_at`` ascending order. In-flight steps appear with
         ``status='running'`` so the caller can poll and observe progress.
+
+        ``task_id`` must be an ``int`` and not a ``bool``; anything else
+        raises ``TypeError`` before a request is sent.
         """
-        resp = self._client._request("GET", f"/v1/chat/tasks/{task_id}/steps")
+        resp = self._client._request("GET", _task_path(task_id) + "/steps")
         return _parse_steps(_json_body(resp, "task steps"))
 
     def events(self, task_id: int, *, timeout: float | None = None) -> TaskEventStream:
@@ -618,7 +629,9 @@ class TasksAPI:
         ``data["role"]`` (e.g. ``"user"``), it is not a duplicate.
 
         Args:
-            task_id: The task to attach to.
+            task_id: The task to attach to. Must be an ``int`` and not a
+                ``bool``; anything else raises ``TypeError`` before a
+                request is sent.
             timeout: Wall-clock budget in seconds for the whole call,
                 including the time spent opening the connection and the
                 time this call is idle between frames -- once you get an
@@ -693,6 +706,8 @@ class TasksAPI:
 
         Raises:
             ValueError: ``timeout`` is negative, ``NaN``, or infinite.
+            TypeError: ``task_id`` is not an integer or is a ``bool``;
+                raised before any request is sent.
             InvalidAPIKey: the API key is missing, invalid, or revoked.
             TaskNotFound: unknown ``task_id``, or this key cannot see
                 it.
@@ -785,7 +800,9 @@ class TasksAPI:
         because retry semantics belong to the caller's business logic.
 
         Args:
-            task_id: The task to poll.
+            task_id: The task to poll. Must be an ``int`` and not a
+                ``bool``; anything else raises ``TypeError`` from the first
+                ``get()``, before any request is sent.
             timeout: Maximum wall-clock seconds to wait. Must be
                 non-negative; ``0`` polls exactly once and raises
                 ``TaskTimeout`` immediately if the task has not reached a
@@ -801,6 +818,8 @@ class TasksAPI:
 
         Raises:
             ValueError: ``timeout`` or ``poll_interval`` is negative.
+            TypeError: ``task_id`` is not an integer or is a ``bool``;
+                raised before any request is sent.
             TaskTimeout: ``timeout`` elapsed without a returnable state.
             RunMismatch: ``expected_run_id`` was given and the returnable
                 snapshot shows another run or no run (code
