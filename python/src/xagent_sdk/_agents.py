@@ -149,10 +149,9 @@ class AgentsAPI:
 
         Args:
             agent_id: An agent the key holder can see. Must be an ``int``
-                and not a ``bool``; anything else
-                raises ``TypeError`` before a request is sent. The server
-                answers a number outside the positive 32-bit range with
-                ``InvalidInput``.
+                and not a ``bool``; anything else raises ``TypeError`` before
+                a request is sent. The server answers a number outside the
+                positive 32-bit range with ``InvalidInput``.
 
         Raises:
             TypeError: ``agent_id`` is not an integer or is a ``bool``;
@@ -480,10 +479,9 @@ class AgentsAPI:
 
         Args:
             agent_id: An agent the key holder can see. Must be an ``int``
-                and not a ``bool``; anything else
-                raises ``TypeError`` before a request is sent. The server
-                answers a number outside the positive 32-bit range with
-                ``InvalidInput``.
+                and not a ``bool``; anything else raises ``TypeError`` before
+                a request is sent. The server answers a number outside the
+                positive 32-bit range with ``InvalidInput``.
 
         Raises:
             TypeError: ``agent_id`` is not an integer or is a ``bool``;
@@ -667,7 +665,9 @@ class AgentsAPI:
         only when you know that nobody holds its ``key_prefix``.
 
         Args:
-            agent_id: An agent the key holder can manage. Pass an ``int``.
+            agent_id: An agent the key holder can manage. Must be an ``int``
+                and not a ``bool``; anything else raises ``TypeError`` before
+                a request is sent.
             label: A name for the key, or ``None`` for none.
 
         Raises:
@@ -718,8 +718,8 @@ class AgentsAPI:
 
         Args:
             agent_id: An agent the key holder can manage. Must be an ``int``
-                and not a ``bool``; anything else
-                raises ``TypeError`` before a request is sent.
+                and not a ``bool``; anything else raises ``TypeError`` before
+                a request is sent.
 
         Raises:
             TypeError: ``agent_id`` is not an integer or is a ``bool``;
@@ -764,8 +764,8 @@ class AgentsAPI:
 
         Args:
             agent_id: An agent the key holder can manage. Must be an ``int``
-                and not a ``bool``; anything else
-                raises ``TypeError`` before a request is sent.
+                and not a ``bool``; anything else raises ``TypeError`` before
+                a request is sent.
 
         Raises:
             TypeError: ``agent_id`` is not an integer or is a ``bool``;
@@ -966,10 +966,9 @@ class AgentsAPI:
 
         Args:
             agent_id: An agent the key holder can see. Must be an ``int``
-                and not a ``bool``; anything else
-                raises ``TypeError`` before a request is sent. The server
-                answers a number outside the positive 32-bit range with
-                ``InvalidInput``.
+                and not a ``bool``; anything else raises ``TypeError`` before
+                a request is sent. The server answers a number outside the
+                positive 32-bit range with ``InvalidInput``.
 
         Raises:
             TypeError: ``agent_id`` is not an integer or is a ``bool``;
@@ -1061,8 +1060,8 @@ class AgentsAPI:
 
         Args:
             agent_id: An agent the key holder can see. Must be an ``int``
-                and not a ``bool``; anything else
-                raises ``TypeError`` before a request is sent.
+                and not a ``bool``; anything else raises ``TypeError`` before
+                a request is sent.
             connectors: The connector names, in the order to store. A tuple
                 or any other sequence of ``str`` is sent as a list; a single
                 ``str`` raises ``TypeError``.
