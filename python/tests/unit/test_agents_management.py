@@ -695,24 +695,24 @@ class TestAgentSkills:
         with _make_user(lambda req: httpx.Response(200, json=fixture)) as c:
             assert c.agents.get_skills(7) == fixture["skills"]
 
-    @pytest.mark.parametrize("method", ["get_skills", "replace_skills"])
-    def test_agent_id_is_encoded_into_the_path(self, method: str) -> None:
+    @pytest.mark.parametrize(
+        "call",
+        [
+            pytest.param(lambda a: a.get_skills("7/../8"), id="get_skills"),
+            pytest.param(lambda a: a.replace_skills("7/../8", []), id="replace_skills"),
+        ],
+    )
+    def test_a_string_agent_id_is_refused_before_any_request(self, call: Any) -> None:
         captured: list[httpx.Request] = []
 
         def handler(req: httpx.Request) -> httpx.Response:
             captured.append(req)
-            if method == "get_skills":
-                return httpx.Response(200, json=response("agent_skills"))
-            return httpx.Response(200, json=response("agent_skills_update"))
+            return httpx.Response(200, json={})
 
-        with _make_user(handler) as c:
-            if method == "get_skills":
-                c.agents.get_skills("7/../8")  # type: ignore[arg-type]
-            else:
-                c.agents.replace_skills("7/../8", [])  # type: ignore[arg-type]
+        with _make_user(handler) as c, pytest.raises(TypeError, match="integer"):
+            call(c.agents)
 
-        assert len(captured) == 1
-        assert captured[0].url.raw_path == b"/v1/agents/7%2F..%2F8/skills"
+        assert captured == []
 
     @pytest.mark.parametrize(
         "body",
