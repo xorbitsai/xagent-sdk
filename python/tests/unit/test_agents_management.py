@@ -695,25 +695,6 @@ class TestAgentSkills:
         with _make_user(lambda req: httpx.Response(200, json=fixture)) as c:
             assert c.agents.get_skills(7) == fixture["skills"]
 
-    @pytest.mark.parametrize("method", ["get_skills", "replace_skills"])
-    def test_agent_id_is_encoded_into_the_path(self, method: str) -> None:
-        captured: list[httpx.Request] = []
-
-        def handler(req: httpx.Request) -> httpx.Response:
-            captured.append(req)
-            if method == "get_skills":
-                return httpx.Response(200, json=response("agent_skills"))
-            return httpx.Response(200, json=response("agent_skills_update"))
-
-        with _make_user(handler) as c:
-            if method == "get_skills":
-                c.agents.get_skills("7/../8")  # type: ignore[arg-type]
-            else:
-                c.agents.replace_skills("7/../8", [])  # type: ignore[arg-type]
-
-        assert len(captured) == 1
-        assert captured[0].url.raw_path == b"/v1/agents/7%2F..%2F8/skills"
-
     @pytest.mark.parametrize(
         "body",
         [
@@ -739,8 +720,11 @@ class TestAgentSkills:
         assert result.unresolved_for_caller
 
 
-# Every method whose path comes from ``_agent_path``. ``True`` would
-# otherwise pass ``operator.index`` as id 1 and ``False`` as id 0.
+# Methods whose ``bool`` agent id is checked here. ``True`` would otherwise
+# pass ``operator.index`` as id 1 and ``False`` as id 0. ``rotate_key``,
+# ``list_keys``, ``revoke_key``, ``get_skills`` and ``replace_skills``, which
+# also build their path with ``_agent_path``, are checked in
+# ``test_agent_path_ids.py``.
 _AGENT_ID_CALLS: dict[str, Any] = {
     "get": lambda a, i: a.get(i),
     "update": lambda a, i: a.update(i, name="x"),

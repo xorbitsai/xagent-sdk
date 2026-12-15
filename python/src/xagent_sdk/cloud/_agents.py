@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from xagent_sdk._agents import _require_runtime_key
-from xagent_sdk._base import _json_body
+from xagent_sdk._base import _integer_id, _json_body
 from xagent_sdk.types import (
     AgentCreateResult,
     AgentSummary,
@@ -44,6 +44,17 @@ if TYPE_CHECKING:
 # ``Sequence[str]`` and would slip through type checking onto the wire.)
 _StrList = list[str]
 _KeyList = list[RuntimeKeyInfo]
+
+
+def _workspace_agent_path(agent_id: int) -> str:
+    """The URL path of one workspace agent, for ``rotate_key()``,
+    ``list_keys()`` and ``revoke_key()``.
+
+    ``quote()`` leaves ``"."`` and ``".."`` as they are and the HTTP client
+    folds them away, so ``agent_id`` must be an integer: anything else, and a
+    ``bool``, raises ``TypeError`` before a request is sent.
+    """
+    return f"/v1/workspace/agents/{quote(str(_integer_id(agent_id)), safe='')}"
 
 
 def _drop_none(values: dict[str, Any]) -> dict[str, Any]:
@@ -187,11 +198,20 @@ class WorkspaceAgentsAPI:
         runtime key (``xag_<prefix>_<secret>``) used by ``AgentClient`` to
         run the agent. Rotation revokes the agent's previous runtime key.
 
+        Args:
+            agent_id: An agent of this workspace. Must be an ``int`` and not
+                a ``bool``; anything else raises ``TypeError`` before a
+                request is sent.
+
         Raises:
+            TypeError: ``agent_id`` is not an integer or is a ``bool``;
+                raised before any request is sent.
             AgentNotFound: 404 -- agent not found in this workspace.
             InvalidAPIKey: 401 -- workspace key invalid / revoked.
         """
-        resp = self._client._request("POST", f"/v1/workspace/agents/{agent_id}/api-key")
+        resp = self._client._request(
+            "POST", _workspace_agent_path(agent_id) + "/api-key"
+        )
         return _parse_rotate_key(_json_body(resp, "runtime key rotation"))
 
     def list_keys(self, agent_id: int, *, include_revoked: bool = False) -> _KeyList:
@@ -205,11 +225,14 @@ class WorkspaceAgentsAPI:
         array raises ``MalformedResponse`` and is never read as an empty list.
 
         Args:
-            agent_id: An agent of this workspace. Pass an ``int``: the SDK
-                does not check it, only percent-encodes it into the path.
+            agent_id: An agent of this workspace. Must be an ``int`` and not
+                a ``bool``; anything else raises ``TypeError`` before a
+                request is sent.
             include_revoked: Also return revoked keys.
 
         Raises:
+            TypeError: ``agent_id`` is not an integer or is a ``bool``;
+                raised before any request is sent.
             AgentNotFound: the agent is not in this workspace.
             InvalidInput: ``agent_id`` is out of range (HTTP 422).
             InternalError: a server without this route answers 404
@@ -218,7 +241,7 @@ class WorkspaceAgentsAPI:
             MalformedResponse: the response status is not 200, the body is not
                 JSON, or it is not a runtime key list.
         """
-        path = f"/v1/workspace/agents/{quote(str(agent_id), safe='')}/api-keys"
+        path = _workspace_agent_path(agent_id) + "/api-keys"
         if include_revoked:
             path += "?include_revoked=true"
         resp = self._client._request("GET", path)
@@ -243,10 +266,16 @@ class WorkspaceAgentsAPI:
         key if it is active.
 
         Args:
-            agent_id: An agent of this workspace.
-            key_id: ``RuntimeKeyInfo.key_id`` from ``list_keys()``.
+            agent_id: An agent of this workspace. Must be an ``int`` and not
+                a ``bool``; anything else raises ``TypeError`` before a
+                request is sent.
+            key_id: ``RuntimeKeyInfo.key_id`` from ``list_keys()``. Must be
+                an ``int`` and not a ``bool``; anything else raises
+                ``TypeError`` before a request is sent.
 
         Raises:
+            TypeError: ``agent_id`` or ``key_id`` is not an integer or is a
+                ``bool``; raised before any request is sent.
             AgentNotFound: the agent is not in this workspace.
             APIKeyNotFound: the agent has no key with this id.
             InvalidInput: an id is out of range (HTTP 422).
@@ -258,7 +287,7 @@ class WorkspaceAgentsAPI:
         """
         resp = self._client._request(
             "DELETE",
-            f"/v1/workspace/agents/{quote(str(agent_id), safe='')}"
-            f"/api-keys/{quote(str(key_id), safe='')}",
+            _workspace_agent_path(agent_id)
+            + f"/api-keys/{quote(str(_integer_id(key_id)), safe='')}",
         )
         return _parse_revoke_key(_json_body(resp, "runtime key revocation"))

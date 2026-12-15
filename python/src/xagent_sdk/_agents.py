@@ -85,8 +85,9 @@ def _require_runtime_key(
 
 def _agent_path(agent_id: int) -> str:
     """The URL path of one agent, for ``get()``, ``update()``,
-    ``list_assignable_models()``, ``add_key()``, ``publish()``, ``unpublish()``
-    and the connector methods.
+    ``list_assignable_models()``, ``add_key()``, ``rotate_key()``,
+    ``list_keys()``, ``revoke_key()``, ``get_skills()``, ``replace_skills()``,
+    ``publish()``, ``unpublish()`` and the connector methods.
 
     ``agent_id`` must be an integer: ``quote()`` leaves ``"."`` and ``".."``
     as they are and the HTTP client folds them away (``".."`` would reach
@@ -616,20 +617,23 @@ class AgentsAPI:
 
         Args:
             agent_id: Target agent. Must be owned by the personal key's
-                user.
+                user. Must be an ``int`` and not a ``bool``; anything else
+                raises ``TypeError`` before a request is sent.
 
         Returns:
             ``RotateKeyResult`` with ``full_key`` (one-time secret),
             ``key_prefix`` (public-safe handle), and ``created_at``.
 
         Raises:
+            TypeError: ``agent_id`` is not an integer or is a ``bool``;
+                raised before any request is sent.
             AgentNotFound: 404 ``agent_not_found`` -- agent does not
                 exist or is not owned by the calling user.
             InvalidAPIKey: 401 -- personal key invalid / revoked.
 
         To add a key without revoking the others, use ``add_key()``.
         """
-        resp = self._client._request("POST", f"/v1/agents/{agent_id}/api-key")
+        resp = self._client._request("POST", _agent_path(agent_id) + "/api-key")
         return _parse_rotate_key(_json_body(resp, "runtime key rotation"))
 
     def add_key(self, agent_id: int, *, label: str | None = None) -> AddedKeyResult:
@@ -803,12 +807,14 @@ class AgentsAPI:
         array raises ``MalformedResponse`` and is never read as an empty list.
 
         Args:
-            agent_id: An agent the key holder can manage. Pass an ``int``:
-                the SDK does not check it, only percent-encodes it into the
-                path.
+            agent_id: An agent the key holder can manage. Must be an ``int``
+                and not a ``bool``; anything else raises ``TypeError`` before
+                a request is sent.
             include_revoked: Also return revoked keys.
 
         Raises:
+            TypeError: ``agent_id`` is not an integer or is a ``bool``;
+                raised before any request is sent.
             AgentNotFound: the caller cannot manage this agent.
             InvalidInput: ``agent_id`` is out of range (HTTP 422).
             InternalError: a server without this route answers 404
@@ -817,7 +823,7 @@ class AgentsAPI:
             MalformedResponse: the response status is not 200, the body is not
                 JSON, or it is not a runtime key list.
         """
-        path = f"/v1/agents/{quote(str(agent_id), safe='')}/api-keys"
+        path = _agent_path(agent_id) + "/api-keys"
         if include_revoked:
             path += "?include_revoked=true"
         resp = self._client._request("GET", path)
@@ -842,10 +848,16 @@ class AgentsAPI:
         key if it is active.
 
         Args:
-            agent_id: An agent the key holder can manage.
-            key_id: ``RuntimeKeyInfo.key_id`` from ``list_keys()``.
+            agent_id: An agent the key holder can manage. Must be an ``int``
+                and not a ``bool``; anything else raises ``TypeError`` before
+                a request is sent.
+            key_id: ``RuntimeKeyInfo.key_id`` from ``list_keys()``. Must be
+                an ``int`` and not a ``bool``; anything else raises
+                ``TypeError`` before a request is sent.
 
         Raises:
+            TypeError: ``agent_id`` or ``key_id`` is not an integer or is a
+                ``bool``; raised before any request is sent.
             AgentNotFound: the caller cannot manage this agent.
             APIKeyNotFound: the agent has no key with this id.
             InvalidInput: an id is out of range (HTTP 422).
@@ -857,8 +869,8 @@ class AgentsAPI:
         """
         resp = self._client._request(
             "DELETE",
-            f"/v1/agents/{quote(str(agent_id), safe='')}"
-            f"/api-keys/{quote(str(key_id), safe='')}",
+            _agent_path(agent_id)
+            + f"/api-keys/{quote(str(_integer_id(key_id)), safe='')}",
         )
         return _parse_revoke_key(_json_body(resp, "runtime key revocation"))
 
@@ -873,12 +885,14 @@ class AgentsAPI:
         way back.
 
         Args:
-            agent_id: An agent the key holder can see. Pass an ``int``: the SDK
-                does not check it, only percent-encodes it into the path. The
-                server answers a number outside the positive 32-bit range with
-                ``InvalidInput``.
+            agent_id: An agent the key holder can see. Must be an ``int`` and
+                not a ``bool``; anything else raises ``TypeError`` before a
+                request is sent. The server answers a number outside the
+                positive 32-bit range with ``InvalidInput``.
 
         Raises:
+            TypeError: ``agent_id`` is not an integer or is a ``bool``;
+                raised before any request is sent.
             AgentNotFound: the key holder cannot see this agent.
             InvalidInput: ``agent_id`` is out of range (HTTP 422).
             InternalError: a server without this route answers 404
@@ -887,9 +901,7 @@ class AgentsAPI:
             MalformedResponse: the response status is not 200, the body is not
                 JSON, or it is not an agent skill list object.
         """
-        resp = self._client._request(
-            "GET", f"/v1/agents/{quote(str(agent_id), safe='')}/skills"
-        )
+        resp = self._client._request("GET", _agent_path(agent_id) + "/skills")
         return _parse_agent_skills(_json_body(resp, "agent skill list"))
 
     def replace_skills(self, agent_id: int, skills: _StrList) -> AgentSkillsUpdate:
@@ -921,9 +933,16 @@ class AgentsAPI:
         when an ongoing workforce conversation started, that conversation is
         rejected with ``workforce_config_changed`` on its next turn.
 
+        Args:
+            agent_id: An agent the key holder can see. Must be an ``int`` and
+                not a ``bool``; anything else raises ``TypeError`` before a
+                request is sent.
+            skills: The agent's whole new list of skill names.
+
         Raises:
-            TypeError: ``skills`` is a single string, which would otherwise be
-                sent as one name per character; raised before any request is
+            TypeError: ``agent_id`` is not an integer or is a ``bool``, or
+                ``skills`` is a single string, which would otherwise be sent
+                as one name per character; raised before any request is
                 sent.
             AgentNotFound: the key holder cannot see this agent.
             InternalError: a server without this route answers 404 or 405,
@@ -942,7 +961,7 @@ class AgentsAPI:
             raise TypeError("skills must be a list of names, not a single string")
         resp = self._client._request(
             "PUT",
-            f"/v1/agents/{quote(str(agent_id), safe='')}/skills",
+            _agent_path(agent_id) + "/skills",
             json={"skills": list(skills)},
         )
         return _parse_agent_skills_update(_json_body(resp, "agent skill update"))
