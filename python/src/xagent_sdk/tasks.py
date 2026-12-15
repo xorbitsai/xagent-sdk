@@ -292,6 +292,9 @@ class TasksAPI:
         ``task_id`` must be an ``int`` and not a ``bool``; anything else
         raises ``TypeError`` before a request is sent.
         """
+        # Checked first: with a response_format, the feature check below can
+        # send GET /v1/features before the turn is posted.
+        path = _task_path(task_id) + "/messages"
         sent_format = prepare_task_format(response_format, accept_partial)
         if response_format is not None:
             self._require_structured_output()
@@ -305,9 +308,7 @@ class TasksAPI:
             body["prompt_context"] = dict(prompt_context)
         if response_format is not None:
             body["response_format"] = sent_format
-        resp = self._client._request(
-            "POST", _task_path(task_id) + "/messages", json=body
-        )
+        resp = self._client._request("POST", path, json=body)
         raw = _json_body(resp, "task message", 202)
         appended = _parse_append(raw)
         if response_format is not None:

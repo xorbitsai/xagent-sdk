@@ -83,6 +83,29 @@ class TestTaskIdIsChecked:
         assert calls == []
 
 
+class TestAppendChecksTheIdBeforeTheFeatureCheck:
+    """With a ``response_format``, ``append`` asks ``GET /v1/features`` the
+    first time on a client; the task id is refused before that request."""
+
+    @pytest.mark.parametrize("task_id", _BAD_IDS)
+    @pytest.mark.parametrize("kind", _KINDS)
+    def test_refused_before_any_request(self, kind: str, task_id: Any) -> None:
+        calls: list[httpx.Request] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            calls.append(req)
+            return httpx.Response(200, json=response("features"))
+
+        with (
+            _client(kind, handler) as c,
+            pytest.raises(TypeError, match=_INTEGER_MESSAGE),
+        ):
+            c.tasks.append(
+                task_id, agent_id=7, message="next", response_format={"type": "text"}
+            )
+        assert calls == []
+
+
 class TestIntegerTaskIdsReachTheExpectedPath:
     @pytest.mark.parametrize(
         ("method", "http_method", "raw_path", "status", "fixture"), _POSITIVE
