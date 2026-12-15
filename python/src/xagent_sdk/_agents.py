@@ -17,12 +17,11 @@ the immediate response. Pass ``generate_runtime_key=False`` when the
 caller plans to rotate later via ``rotate_key()``.
 """
 
-import operator
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
-from xagent_sdk._base import _json_body
+from xagent_sdk._base import _integer_id, _json_body
 from xagent_sdk._mcp_servers import _UNSET, _Unset
 from xagent_sdk.errors import MalformedResponse
 from xagent_sdk.types import (
@@ -91,10 +90,10 @@ def _agent_path(agent_id: int) -> str:
 
     ``agent_id`` must be an integer: ``quote()`` leaves ``"."`` and ``".."``
     as they are and the HTTP client folds them away (``".."`` would reach
-    ``/v1/connectors``), so anything that is not an integer raises
-    ``TypeError`` before a request is sent.
+    ``/v1/connectors``), so anything that is not an integer, and a ``bool``,
+    raises ``TypeError`` before a request is sent.
     """
-    return f"/v1/agents/{quote(str(operator.index(agent_id)), safe='')}"
+    return f"/v1/agents/{quote(str(_integer_id(agent_id)), safe='')}"
 
 
 def _list_argument(
@@ -150,14 +149,13 @@ class AgentsAPI:
 
         Args:
             agent_id: An agent the key holder can see. Must be an ``int``
-                (``True`` and ``False`` count as 1 and 0); anything else
-                raises ``TypeError`` before a request is sent. The server
-                answers a number outside the positive 32-bit range with
-                ``InvalidInput``.
+                and not a ``bool``; anything else raises ``TypeError`` before
+                a request is sent. The server answers a number outside the
+                positive 32-bit range with ``InvalidInput``.
 
         Raises:
-            TypeError: ``agent_id`` is not an integer; raised before any
-                request is sent.
+            TypeError: ``agent_id`` is not an integer or is a ``bool``;
+                raised before any request is sent.
             InvalidAPIKey: the key is missing, is not a personal key, or is
                 revoked (HTTP 401).
             InvalidInput: ``agent_id`` is 0, negative or 2**31 or more
@@ -344,12 +342,12 @@ class AgentsAPI:
         fall back for you.
 
         Raises:
-            TypeError: ``agent_id`` is not an integer; ``models`` is
-                ``None``; ``suggested_prompts``, ``allowed_domains`` or
-                ``prompt_context_fields`` is a ``str``, ``bytes``,
-                ``bytearray`` or a single mapping instead of a list; or a
-                ``prompt_context_fields`` entry is not a mapping. Raised
-                before any request is sent.
+            TypeError: ``agent_id`` is not an integer or is a ``bool``;
+                ``models`` is ``None``; ``suggested_prompts``,
+                ``allowed_domains`` or ``prompt_context_fields`` is a
+                ``str``, ``bytes``, ``bytearray`` or a single mapping instead
+                of a list; or a ``prompt_context_fields`` entry is not a
+                mapping. Raised before any request is sent.
             InvalidAPIKey: the key is missing, is not a personal key, or is
                 revoked (HTTP 401).
             AgentNotFound: the key holder cannot see this agent (HTTP 404).
@@ -481,14 +479,13 @@ class AgentsAPI:
 
         Args:
             agent_id: An agent the key holder can see. Must be an ``int``
-                (``True`` and ``False`` count as 1 and 0); anything else
-                raises ``TypeError`` before a request is sent. The server
-                answers a number outside the positive 32-bit range with
-                ``InvalidInput``.
+                and not a ``bool``; anything else raises ``TypeError`` before
+                a request is sent. The server answers a number outside the
+                positive 32-bit range with ``InvalidInput``.
 
         Raises:
-            TypeError: ``agent_id`` is not an integer; raised before any
-                request is sent.
+            TypeError: ``agent_id`` is not an integer or is a ``bool``;
+                raised before any request is sent.
             InvalidAPIKey: the key is missing, is not a personal key, or is
                 revoked (HTTP 401).
             InvalidInput: ``agent_id`` is 0, negative or 2**31 or more
@@ -668,12 +665,14 @@ class AgentsAPI:
         only when you know that nobody holds its ``key_prefix``.
 
         Args:
-            agent_id: An agent the key holder can manage. Pass an ``int``.
+            agent_id: An agent the key holder can manage. Must be an ``int``
+                and not a ``bool``; anything else raises ``TypeError`` before
+                a request is sent.
             label: A name for the key, or ``None`` for none.
 
         Raises:
-            TypeError: ``agent_id`` is not an integer; raised before any
-                request is sent.
+            TypeError: ``agent_id`` is not an integer or is a ``bool``;
+                raised before any request is sent.
             InvalidAPIKey: the personal key is missing, invalid, expired or
                 revoked (HTTP 401).
             AgentNotFound: the agent does not exist or the key holder cannot
@@ -719,12 +718,12 @@ class AgentsAPI:
 
         Args:
             agent_id: An agent the key holder can manage. Must be an ``int``
-                (``True`` and ``False`` count as 1 and 0); anything else
-                raises ``TypeError`` before a request is sent.
+                and not a ``bool``; anything else raises ``TypeError`` before
+                a request is sent.
 
         Raises:
-            TypeError: ``agent_id`` is not an integer; raised before any
-                request is sent.
+            TypeError: ``agent_id`` is not an integer or is a ``bool``;
+                raised before any request is sent.
             InvalidAPIKey: the key is missing, is not a personal key, or is
                 revoked (HTTP 401).
             AgentNotFound: the agent does not exist or the key holder cannot
@@ -765,12 +764,12 @@ class AgentsAPI:
 
         Args:
             agent_id: An agent the key holder can manage. Must be an ``int``
-                (``True`` and ``False`` count as 1 and 0); anything else
-                raises ``TypeError`` before a request is sent.
+                and not a ``bool``; anything else raises ``TypeError`` before
+                a request is sent.
 
         Raises:
-            TypeError: ``agent_id`` is not an integer; raised before any
-                request is sent.
+            TypeError: ``agent_id`` is not an integer or is a ``bool``;
+                raised before any request is sent.
             InvalidAPIKey: the key is missing, is not a personal key, or is
                 revoked (HTTP 401).
             AgentNotFound: the agent does not exist or the key holder cannot
@@ -967,14 +966,13 @@ class AgentsAPI:
 
         Args:
             agent_id: An agent the key holder can see. Must be an ``int``
-                (``True`` and ``False`` count as 1 and 0); anything else
-                raises ``TypeError`` before a request is sent. The server
-                answers a number outside the positive 32-bit range with
-                ``InvalidInput``.
+                and not a ``bool``; anything else raises ``TypeError`` before
+                a request is sent. The server answers a number outside the
+                positive 32-bit range with ``InvalidInput``.
 
         Raises:
-            TypeError: ``agent_id`` is not an integer; raised before any
-                request is sent.
+            TypeError: ``agent_id`` is not an integer or is a ``bool``;
+                raised before any request is sent.
             InvalidAPIKey: the key is missing, is not a personal key, or is
                 revoked (HTTP 401).
             InvalidInput: ``agent_id`` is 0, negative or 2**31 or more
@@ -1062,8 +1060,8 @@ class AgentsAPI:
 
         Args:
             agent_id: An agent the key holder can see. Must be an ``int``
-                (``True`` and ``False`` count as 1 and 0); anything else
-                raises ``TypeError`` before a request is sent.
+                and not a ``bool``; anything else raises ``TypeError`` before
+                a request is sent.
             connectors: The connector names, in the order to store. A tuple
                 or any other sequence of ``str`` is sent as a list; a single
                 ``str`` raises ``TypeError``.
@@ -1071,9 +1069,10 @@ class AgentsAPI:
                 connector. Keyword-only and required.
 
         Raises:
-            TypeError: ``agent_id`` is not an integer, or ``connectors`` is a
-                single string, which would otherwise be sent as one name per
-                character; raised before any request is sent.
+            TypeError: ``agent_id`` is not an integer or is a ``bool``, or
+                ``connectors`` is a single string, which would otherwise be
+                sent as one name per character; raised before any request is
+                sent.
             InvalidAPIKey: the key is missing, is not a personal key, or is
                 revoked (HTTP 401).
             InvalidInput: a name that is not on the agent yet cannot be seen
