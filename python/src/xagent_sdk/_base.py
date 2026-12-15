@@ -28,6 +28,7 @@ import os
 from collections.abc import Mapping
 from types import TracebackType
 from typing import Any, ClassVar, Self
+from urllib.parse import quote
 
 import httpx
 
@@ -66,6 +67,18 @@ def _integer_id(value: int) -> int:
     if isinstance(value, bool):
         raise TypeError(f"an id must be an integer, not {type(value).__name__}")
     return operator.index(value)
+
+
+def _task_path(task_id: int) -> str:
+    """The URL path of one task, for every ``TasksAPI`` method that names a
+    task and for the task event stream.
+
+    ``task_id`` must be an integer: the HTTP client folds ``"."`` and
+    ``".."`` away, so ``".."`` would turn ``/v1/chat/tasks/../cancel`` into
+    ``/v1/chat/cancel``. ``_integer_id`` refuses anything else, a ``bool``
+    included, with ``TypeError`` before a request is sent.
+    """
+    return f"/v1/chat/tasks/{quote(str(_integer_id(task_id)), safe='')}"
 
 
 def _json_body(resp: httpx.Response, what: str, expected_status: int = 200) -> Any:
